@@ -1,0 +1,5 @@
+$ /home/dzigibau/Repositories/Personal/Starfield/starfield-buildathon-2026/.venv/bin/python -m pytest /home/dzigibau/Repositories/Personal/Starfield/starfield-buildathon-2026/challenges/exposure/test/stage_1 --base-url http://127.0.0.1:50459 -p harness.plugin --rootdir /home/dzigibau/Repositories/Personal/Starfield/starfield-buildathon-2026/challenges/exposure/test -q --control-dir /home/dzigibau/Repositories/Personal/Starfield/band-work/checks/s1-02/control --implementation-stage 1 --harness-summary /home/dzigibau/Repositories/Personal/Starfield/band-work/checks/s1-02/stage-1.counts.json
+
+........                                                                                                                                                                                         [100%]
+8 passed in 0.52s
+

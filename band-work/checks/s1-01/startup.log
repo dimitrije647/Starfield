@@ -1,0 +1,4 @@
+docker run failed: docker: Error response from daemon: failed to set up container networking: failed to create endpoint df-svc-0d07793f8437 on network bridge: failed to add the host (vethf702455) <=> sandbox (vethfcdd83f) pair interfaces: operation not supported
+
+Run 'docker run --help' for more information
+

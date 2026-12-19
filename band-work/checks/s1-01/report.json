@@ -1,0 +1,26 @@
+{
+  "revision": "fceffe1e5855181cc6d132cfeb23d95dae7c247d",
+  "track": "exposure",
+  "stages": {
+    "1": "error"
+  },
+  "highest_contiguous": 0,
+  "started_at": "2026-12-19T20:35:21.677777+00:00",
+  "finished_at": "2026-12-19T20:35:22.141192+00:00",
+  "schema_version": 2,
+  "run_id": "83336d803ccf4c918185a9e91a9e9f96",
+  "mode": "host",
+  "provenance": "working-tree",
+  "state": "error",
+  "pytest_args": [],
+  "suite_digest": "38b26d267706c7b1889f172aadc38a05bb38e07c8000fff6078d7f89a516b97d",
+  "suite_digests": {
+    "1": "38b26d267706c7b1889f172aadc38a05bb38e07c8000fff6078d7f89a516b97d"
+  },
+  "checks": {},
+  "implementation_stage": "1",
+  "overshoot": null,
+  "claimed_stage": null,
+  "share": 0.0,
+  "upgrade_sources": {}
+}
