@@ -6,9 +6,17 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 )
+
+// fatalPersist is called when durable persistence fails after memory was
+// already mutated. The process exits so a restart replays a consistent log.
+var fatalPersist = func(err error) {
+	log.Printf("persist error: %v", err)
+	os.Exit(1)
+}
 
 type httpError struct {
 	status  int
@@ -130,10 +138,21 @@ func readObjectBody(r *http.Request) ([]byte, map[string]json.RawMessage, *httpE
 	return body, m, nil
 }
 
+// waitDurableOrFatal waits (releasing the lock via cond.Wait) until applied
+// state is durable. Caller holds st.mu; on failure it unlocks and exits.
+func (st *State) waitDurableOrFatal() bool {
+	if err := st.waitForDurableLocked(); err != nil {
+		st.mu.Unlock()
+		fatalPersist(err)
+		return false
+	}
+	return true
+}
+
 // runIdempotent executes the shared tail of every idempotent state-changing
 // POST: repeated-key replay, stale_time, the state transition, storing the
-// completed response, and fsyncing the log before answering. It is called
-// after token, permission, path-id and body validation.
+// completed response, and queueing it for the group committer. The response is
+// written only after its log line is durable.
 func (st *State) runIdempotent(
 	w http.ResponseWriter,
 	c caller,
@@ -145,8 +164,22 @@ func (st *State) runIdempotent(
 	ckey := id + "\x00" + key
 
 	st.mu.Lock()
+	for st.replacing && st.commitErr == nil {
+		st.cond.Wait()
+	}
+	if st.commitErr != nil {
+		err := st.commitErr
+		st.mu.Unlock()
+		fatalPersist(err)
+		return
+	}
 
 	if rec, ok := st.idempotency[ckey]; ok {
+		if err := st.waitSeqLocked(st.idemSeq[ckey]); err != nil {
+			st.mu.Unlock()
+			fatalPersist(err)
+			return
+		}
 		if rec.Path != path || rec.Body != canon {
 			st.mu.Unlock()
 			writeError(w, 409, "idempotency_key_reuse", "idempotency key reused with a different request")
@@ -185,13 +218,25 @@ func (st *State) runIdempotent(
 	// One request's state change and its stored response are one log record,
 	// so a crash can never replay one without the other.
 	batch := logRecordOf("batch", recs)
-	if err := st.appendRecords([]logRecord{batch}); err != nil {
+	line, err := json.Marshal(batch)
+	if err != nil {
 		st.mu.Unlock()
-		log.Printf("persist error: %v", err)
-		writeError(w, 500, "internal", "failed to persist state")
+		fatalPersist(err)
 		return
 	}
+	line = append(line, '\n')
+
+	st.stateSeq++
+	seq := st.stateSeq
 	st.idempotency[ckey] = idemRec
+	st.idemSeq[ckey] = seq
+	st.pending = append(st.pending, pendingEntry{seq: seq, line: line})
+	st.signalCommitter()
+	if err := st.waitSeqLocked(seq); err != nil {
+		st.mu.Unlock()
+		fatalPersist(err)
+		return
+	}
 	st.mu.Unlock()
 	writeRaw(w, status, respBody)
 }
@@ -332,6 +377,9 @@ func (st *State) handleExploited(w http.ResponseWriter, r *http.Request) {
 	}
 	advID := r.PathValue("id")
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	_, ok := st.advisories[advID]
 	st.mu.Unlock()
 	if !ok {
@@ -381,6 +429,9 @@ func (st *State) handleGetAdvisory(w http.ResponseWriter, r *http.Request) {
 	}
 	advID := r.PathValue("id")
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	adv, ok := st.advisories[advID]
 	if !ok {
 		st.mu.Unlock()
@@ -403,6 +454,9 @@ func (st *State) handleScans(w http.ResponseWriter, r *http.Request) {
 	}
 	depID := r.PathValue("id")
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	_, ok := st.deployments[depID]
 	st.mu.Unlock()
 	if !ok {
@@ -454,6 +508,9 @@ func (st *State) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	depID := r.PathValue("id")
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	dep, ok := st.deployments[depID]
 	if !ok {
 		st.mu.Unlock()
@@ -481,6 +538,9 @@ func (st *State) handleChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	depID := r.PathValue("id")
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	_, ok := st.deployments[depID]
 	st.mu.Unlock()
 	if !ok {
@@ -592,6 +652,9 @@ func (st *State) handleExposures(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	if hasDepFilter {
 		dep, ok := st.deployments[depFilter]
 		if !ok || (c.kind == "team" && dep.TeamID != c.teamID) {
@@ -670,6 +733,9 @@ func (st *State) handleSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	if st.summaryCacheDirty {
 		day := st.highestDay
 		open, overdue, exploitedOpen := 0, 0, 0

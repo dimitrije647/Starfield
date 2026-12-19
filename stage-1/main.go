@@ -27,6 +27,9 @@ func newMux(st *State) *http.ServeMux {
 	mux.HandleFunc("GET /exposures", st.handleExposures)
 	mux.HandleFunc("POST /plans", st.handlePlans)
 	mux.HandleFunc("GET /summary", st.handleSummary)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, 404, "not_found", "unknown endpoint")
+	})
 	return mux
 }
 

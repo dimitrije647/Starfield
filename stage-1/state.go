@@ -24,10 +24,19 @@ type exposureCacheEntry struct {
 	ver    version
 }
 
+type pendingEntry struct {
+	seq  uint64
+	line []byte
+}
+
 // State holds all mutable service state, guarded by mu. It is rebuilt from an
-// append-only JSON-lines log on startup.
+// append-only JSON-lines log on startup. Writes are applied under mu and
+// queued for a single committer goroutine that group-commits (one write+fsync
+// per batch); responders wait until their sequence is durable, and reads wait
+// until the state they observed is durable.
 type State struct {
-	mu sync.Mutex
+	mu   sync.Mutex
+	cond *sync.Cond
 
 	dataDir string
 	logFile *os.File
@@ -53,10 +62,22 @@ type State struct {
 	exposureCacheDirty bool
 	summaryCache       summaryEnvelope
 	summaryCacheDirty  bool
+
+	// group commit state, guarded by mu
+	pending       []pendingEntry
+	stateSeq      uint64
+	durableSeq    uint64
+	idemSeq       map[string]uint64 // completion sequence for pending idempotency records
+	commitErr     error
+	replacing     bool
+	closed        bool
+	commitWake    chan struct{}
+	stopCh        chan struct{}
+	committerDone chan struct{}
 }
 
 func newEmptyState(dataDir string) *State {
-	return &State{
+	st := &State{
 		dataDir:            dataDir,
 		teams:              map[string]string{},
 		tokensHeld:         map[string]bool{},
@@ -66,9 +87,31 @@ func newEmptyState(dataDir string) *State {
 		exposures:          map[string]*Exposure{},
 		plans:              map[int]*Plan{},
 		idempotency:        map[string]*idempotencyRecord{},
+		idemSeq:            map[string]uint64{},
 		exposureCacheDirty: true,
 		summaryCacheDirty:  true,
+		commitWake:         make(chan struct{}, 1),
+		stopCh:             make(chan struct{}),
+		committerDone:      make(chan struct{}),
 	}
+	st.cond = sync.NewCond(&st.mu)
+	return st
+}
+
+// Hooks kept as variables for tests.
+var syncLogFile = func(f *os.File) error { return f.Sync() }
+
+var syncDirHook = syncDirectory
+
+func syncDirectory(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}
+
+func syncDir(dir string) {
+	syncDirHook(dir)
 }
 
 func NewState(dataDir string) (*State, error) {
@@ -79,19 +122,40 @@ func NewState(dataDir string) (*State, error) {
 	if err := st.replay(); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dataDir, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	path := filepath.Join(dataDir, logFileName)
+	_, statErr := os.Stat(path)
+	created := os.IsNotExist(statErr)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
+	}
+	if created {
+		// Make the new directory entry durable before the first write.
+		_ = f.Sync()
+		syncDir(dataDir)
 	}
 	st.logFile = f
 	if fi, err := f.Stat(); err == nil {
 		st.logSize = fi.Size()
 	}
+	go st.committerLoop()
 	return st, nil
 }
 
-// Close closes the log file (used by tests; the server never closes it).
+// Close flushes pending writes, stops the committer and closes the log file.
 func (st *State) Close() error {
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return nil
+	}
+	for st.durableSeq < st.stateSeq && st.commitErr == nil {
+		st.cond.Wait()
+	}
+	st.closed = true
+	st.mu.Unlock()
+	close(st.stopCh)
+	<-st.committerDone
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.logFile != nil {
@@ -102,9 +166,83 @@ func (st *State) Close() error {
 	return nil
 }
 
-// replay rebuilds state from the append-only log. A partial trailing line
-// (from a crash during a write that had not been answered) is discarded and
-// truncated so the next start is clean.
+func (st *State) signalCommitter() {
+	select {
+	case st.commitWake <- struct{}{}:
+	default:
+	}
+}
+
+func (st *State) committerLoop() {
+	defer close(st.committerDone)
+	for {
+		select {
+		case <-st.commitWake:
+		case <-st.stopCh:
+			return
+		}
+		for {
+			st.mu.Lock()
+			if st.commitErr != nil {
+				st.mu.Unlock()
+				return
+			}
+			if len(st.pending) == 0 {
+				st.mu.Unlock()
+				break
+			}
+			batch := st.pending
+			st.pending = nil
+			oldSize := st.logSize
+			f := st.logFile
+			st.mu.Unlock()
+
+			size, err := writeAndSync(f, batch)
+			st.mu.Lock()
+			if err != nil {
+				if f != nil {
+					_ = f.Truncate(oldSize)
+					_ = f.Sync()
+				}
+				st.commitErr = err
+				st.cond.Broadcast()
+				st.mu.Unlock()
+				return
+			}
+			lastSeq := batch[len(batch)-1].seq
+			if lastSeq > st.durableSeq {
+				st.durableSeq = lastSeq
+			}
+			st.logSize = oldSize + size
+			st.cond.Broadcast()
+			st.mu.Unlock()
+		}
+	}
+}
+
+func writeAndSync(f *os.File, batch []pendingEntry) (int64, error) {
+	var buf bytes.Buffer
+	for _, e := range batch {
+		buf.Write(e.line)
+	}
+	data := buf.Bytes()
+	n, err := f.Write(data)
+	if err != nil {
+		return 0, err
+	}
+	if n != len(data) {
+		return 0, errors.New("short write to log")
+	}
+	if err := syncLogFile(f); err != nil {
+		return 0, err
+	}
+	return int64(len(data)), nil
+}
+
+// replay rebuilds state from the append-only log. A partial trailing line or
+// a complete-but-unparseable last line (from a crash during a write that had
+// not been answered) is discarded and truncated so the next start is clean. A
+// bad line in the middle is still fatal.
 func (st *State) replay() error {
 	path := filepath.Join(st.dataDir, logFileName)
 	f, err := os.Open(path)
@@ -120,20 +258,34 @@ func (st *State) replay() error {
 	for {
 		line, rerr := r.ReadBytes('\n')
 		if len(line) > 0 {
+			last := rerr == io.EOF
+			if !last {
+				if _, perr := r.Peek(1); perr == io.EOF {
+					last = true
+				}
+			}
 			complete := line[len(line)-1] == '\n'
-			if !complete && rerr == io.EOF {
+			if !complete && last {
 				// Partial trailing line: never acknowledged. Discard it.
 				truncate = true
 				break
 			}
 			trimmed := bytes.TrimSpace(line)
+			var rec logRecord
 			if len(trimmed) > 0 {
-				var rec logRecord
 				if jerr := json.Unmarshal(trimmed, &rec); jerr != nil {
+					if last {
+						truncate = true
+						break
+					}
 					f.Close()
 					return fmt.Errorf("replay: bad log line at offset %d: %v", offset, jerr)
 				}
 				if aerr := st.applyLogRecord(rec); aerr != nil {
+					if last {
+						truncate = true
+						break
+					}
 					f.Close()
 					return fmt.Errorf("replay: offset %d: %v", offset, aerr)
 				}
@@ -235,37 +387,32 @@ func (st *State) applyLogRecord(rec logRecord) error {
 	return nil
 }
 
-// appendRecords writes all records in one write and fsyncs before returning.
-// On any failure it restores the previous log size so no partial line remains.
-func (st *State) appendRecords(recs []logRecord) error {
-	var buf bytes.Buffer
-	for _, r := range recs {
-		line, err := json.Marshal(r)
-		if err != nil {
-			return err
+// waitSeqLocked waits until seq is durable. Caller holds st.mu; cond.Wait
+// releases it while waiting. Returns the persistence error if one occurred.
+func (st *State) waitSeqLocked(seq uint64) error {
+	for {
+		if st.commitErr != nil {
+			return st.commitErr
 		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-	}
-	if buf.Len() == 0 {
-		return nil
-	}
-	oldSize := st.logSize
-	data := buf.Bytes()
-	n, err := st.logFile.Write(data)
-	if err != nil || n != len(data) {
-		_ = st.logFile.Truncate(oldSize)
-		_ = st.logFile.Sync()
-		if err == nil {
-			err = errors.New("short write to log")
+		if st.durableSeq >= seq {
+			return nil
 		}
-		return err
+		st.cond.Wait()
 	}
-	if err := st.logFile.Sync(); err != nil {
-		return err
+}
+
+// waitForDurableLocked waits until all state currently applied is durable.
+// Caller holds st.mu.
+func (st *State) waitForDurableLocked() error {
+	for {
+		if st.commitErr != nil {
+			return st.commitErr
+		}
+		if st.durableSeq >= st.stateSeq {
+			return nil
+		}
+		st.cond.Wait()
 	}
-	st.logSize = oldSize + int64(len(data))
-	return nil
 }
 
 func logRecordOf(typeName string, data interface{}) logRecord {
@@ -478,13 +625,15 @@ func (st *State) loadSnapshot(s *snapshotContent) {
 	for _, r := range s.Idempotency {
 		st.idempotency[r.Caller+"\x00"+r.Key] = r
 	}
+	st.idemSeq = map[string]uint64{}
 	st.highestDay = s.HighestDay
 	st.exposureCacheDirty = true
 	st.summaryCacheDirty = true
 }
 
 // replaceState atomically rewrites the log with a single snapshot record and
-// loads it. Caller holds st.mu.
+// loads it. Caller holds st.mu. Pending writes are flushed first and new
+// writers are blocked while the rewrite is in progress.
 func (st *State) replaceState(s *snapshotContent) error {
 	rec := logRecord{Type: "snapshot", Data: mustJSON(s)}
 	line, err := json.Marshal(rec)
@@ -493,46 +642,61 @@ func (st *State) replaceState(s *snapshotContent) error {
 	}
 	line = append(line, '\n')
 
+	st.replacing = true
+	err = st.waitForDurableLocked()
+	if err != nil {
+		st.replacing = false
+		st.cond.Broadcast()
+		return err
+	}
+	fail := func(e error) error {
+		st.replacing = false
+		st.cond.Broadcast()
+		return e
+	}
+
 	path := filepath.Join(st.dataDir, logFileName)
 	tmp := path + ".tmp"
 	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if _, err := tf.Write(line); err != nil {
 		tf.Close()
 		os.Remove(tmp)
-		return err
+		return fail(err)
 	}
 	if err := tf.Sync(); err != nil {
 		tf.Close()
 		os.Remove(tmp)
-		return err
+		return fail(err)
 	}
 	if err := tf.Close(); err != nil {
 		os.Remove(tmp)
-		return err
+		return fail(err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return err
+		return fail(err)
 	}
-	if d, err := os.Open(st.dataDir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	syncDir(st.dataDir)
 
 	if st.logFile != nil {
 		st.logFile.Close()
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
+		st.logFile = nil
+		st.replacing = false
+		st.cond.Broadcast()
 		log.Printf("reopen log after replace failed: %v", err)
 		return err
 	}
 	st.logFile = f
 	st.logSize = int64(len(line))
 	st.loadSnapshot(s)
+	st.replacing = false
+	st.cond.Broadcast()
 	return nil
 }
 

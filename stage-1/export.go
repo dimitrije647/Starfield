@@ -51,6 +51,9 @@ func contentChecksum(content []byte) (string, error) {
 // handleExport returns the state-transfer document.
 func (st *State) handleExport(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
+	if !st.waitDurableOrFatal() {
+		return
+	}
 	snap := st.snapshot()
 	contentBytes, err := json.Marshal(snap)
 	if err != nil {
@@ -150,7 +153,7 @@ func (st *State) handleImport(w http.ResponseWriter, r *http.Request) {
 	st.mu.Unlock()
 	if err != nil {
 		log.Printf("import persist error: %v", err)
-		writeError(w, 500, "internal", "failed to persist state")
+		fatalPersist(err)
 		return
 	}
 	w.WriteHeader(204)
@@ -200,7 +203,7 @@ func (st *State) handleReset(w http.ResponseWriter, r *http.Request) {
 	st.mu.Unlock()
 	if err != nil {
 		log.Printf("reset persist error: %v", err)
-		writeError(w, 500, "internal", "failed to persist state")
+		fatalPersist(err)
 		return
 	}
 	w.WriteHeader(204)
@@ -249,7 +252,7 @@ func validateSnapshot(s *snapshotContent) error {
 		s.Plans == nil || s.Idempotency == nil {
 		return errors.New("missing state arrays in snapshot")
 	}
-	if s.HighestDay < 0 {
+	if !validDay(s.HighestDay) {
 		return errors.New("bad highest day")
 	}
 
@@ -349,7 +352,7 @@ func validateSnapshot(s *snapshotContent) error {
 			pmap[p.Package] = p.Version
 		}
 		if d.LastScanDay != nil {
-			if *d.LastScanDay < 0 || *d.LastScanDay > s.HighestDay {
+			if !validDay(*d.LastScanDay) || *d.LastScanDay > s.HighestDay {
 				return errors.New("bad last_scan_day")
 			}
 		} else if len(d.Packages) > 0 {
@@ -372,7 +375,7 @@ func validateSnapshot(s *snapshotContent) error {
 			return errors.New("duplicate release")
 		}
 		released[k] = true
-		if r.Day < 0 || r.Day > s.HighestDay {
+		if !validDay(r.Day) || r.Day > s.HighestDay {
 			return errors.New("bad release day")
 		}
 	}
@@ -404,11 +407,11 @@ func validateSnapshot(s *snapshotContent) error {
 		if a.Likelihood < 0 || a.Likelihood > 1000 {
 			return errors.New("likelihood out of range")
 		}
-		if a.PublishedDay < 0 || a.PublishedDay > s.HighestDay {
+		if !validDay(a.PublishedDay) || a.PublishedDay > s.HighestDay {
 			return errors.New("bad published_day")
 		}
 		if a.ExploitedDay != nil {
-			if *a.ExploitedDay < a.PublishedDay || *a.ExploitedDay > s.HighestDay {
+			if !validDay(*a.ExploitedDay) || *a.ExploitedDay < a.PublishedDay || *a.ExploitedDay > s.HighestDay {
 				return errors.New("bad exploited_day")
 			}
 		}
@@ -441,7 +444,7 @@ func validateSnapshot(s *snapshotContent) error {
 		if depPackages[e.DeploymentID][e.Package] != e.Version {
 			return errors.New("exposure does not match deployment packages")
 		}
-		if e.OpenedDay < adv.PublishedDay || e.OpenedDay > s.HighestDay {
+		if !validDay(e.OpenedDay) || e.OpenedDay < adv.PublishedDay || e.OpenedDay > s.HighestDay {
 			return errors.New("bad opened_day")
 		}
 		if e.FixBy != fixBy(adv.Severity, e.OpenedDay) {
@@ -451,7 +454,7 @@ func validateSnapshot(s *snapshotContent) error {
 
 	planDays := map[int]bool{}
 	for _, p := range s.Plans {
-		if p.Day < 0 || p.Day > s.HighestDay {
+		if !validDay(p.Day) || p.Day > s.HighestDay {
 			return errors.New("bad plan day")
 		}
 		if planDays[p.Day] {

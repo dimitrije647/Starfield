@@ -53,6 +53,14 @@ func isNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
+// maxSafeInteger bounds all request integers (in particular day) so derived
+// arithmetic such as day+180 and risk sums is exact in int64.
+const maxSafeInteger int64 = 1 << 53
+
+func validDay(d int) bool {
+	return d >= 0 && int64(d) <= maxSafeInteger
+}
+
 // parseInteger parses a JSON integer literal (digits only, no sign, no
 // fraction, no exponent). Anything else is an error.
 func parseInteger(raw json.RawMessage) (int64, error) {
@@ -66,14 +74,14 @@ func parseInteger(raw json.RawMessage) (int64, error) {
 		}
 	}
 	v, err := strconv.ParseInt(string(s), 10, 64)
-	if err != nil {
+	if err != nil || v > maxSafeInteger {
 		return 0, errors.New("integer out of range")
 	}
 	return v, nil
 }
 
 func parseStrictInt(s string) (int64, bool) {
-	if s == "" {
+	if s == "" || (len(s) > 1 && s[0] == '0') {
 		return 0, false
 	}
 	for _, b := range []byte(s) {
@@ -82,7 +90,7 @@ func parseStrictInt(s string) (int64, bool) {
 		}
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
+	if err != nil || v > maxSafeInteger {
 		return 0, false
 	}
 	return v, true

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -893,4 +894,328 @@ func TestConcurrentRequests(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("concurrent batch too slow: %v", elapsed)
 	}
+}
+
+func TestIntegerOverflowBoundAndExactArithmetic(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+
+	// create an advisory so /exploited path check passes and body is validated
+	ts.expect("POST", "/advisories", "feed", "a0",
+		`{"advisory_id":"A0","package":"pkg","ranges":[{"introduced":"0.0.0","fixed":null}],"severity":50,"likelihood":10,"day":0}`, 201)
+
+	bad := int64(maxSafeInteger) + 1
+	badS := fmt.Sprintf("%d", bad)
+	ts.expect("POST", "/releases", "feed", "b1",
+		fmt.Sprintf(`{"package":"libz","version":"1.0.0","day":%s}`, badS), 422)
+	ts.expect("POST", "/advisories", "feed", "b2",
+		fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":null,"fixed":null}],"severity":50,"likelihood":10,"day":%s}`, badS), 422)
+	ts.expect("POST", "/deployments/d1/scans", "scanner", "b3",
+		fmt.Sprintf(`{"day":%s,"packages":[]}`, badS), 422)
+	ts.expect("POST", "/deployments/d1/changes", "ops", "b4",
+		fmt.Sprintf(`{"day":%s,"criticality":2}`, badS), 422)
+	ts.expect("POST", "/advisories/A0/exploited", "feed", "b5",
+		fmt.Sprintf(`{"day":%s}`, badS), 422)
+	ts.expect("POST", "/tokens", "ops", "b6",
+		fmt.Sprintf(`{"role":"feed","token":"x","day":%s}`, badS), 422)
+	ts.expect("POST", "/plans", "ops", "b7",
+		fmt.Sprintf(`{"day":%s,"slots":1}`, badS), 422)
+
+	// largest accepted day must not wrap fix_by or weights
+	maxS := fmt.Sprintf("%d", int64(maxSafeInteger))
+	ts.expect("POST", "/releases", "feed", "m1",
+		fmt.Sprintf(`{"package":"libz","version":"1.0.0","day":%s}`, maxS), 201)
+	ts.expect("POST", "/releases", "feed", "m2",
+		fmt.Sprintf(`{"package":"libz","version":"2.0.0","day":%s}`, maxS), 201)
+	ts.expect("POST", "/advisories", "feed", "m3",
+		fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"2.0.0"}],"severity":90,"likelihood":10,"day":%s}`, maxS), 201)
+	ts.expect("POST", "/deployments/d1/scans", "scanner", "m4",
+		fmt.Sprintf(`{"day":%s,"packages":[{"package":"libz","version":"1.0.0"}]}`, maxS), 200)
+	expBody := ts.expect("GET", "/exposures", "ops", "", "", 200)
+	wantFix := fmt.Sprintf(`"fix_by":%d`, int64(maxSafeInteger)+7)
+	wantOpen := fmt.Sprintf(`"opened_day":%d`, int64(maxSafeInteger))
+	if !bytes.Contains(expBody, []byte(wantFix)) || !bytes.Contains(expBody, []byte(wantOpen)) {
+		t.Fatalf("overflowed exposure fields: %s", expBody)
+	}
+	sum := ts.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Contains(sum, []byte(`"risk":270`)) {
+		t.Fatalf("unexpected summary risk: %s", sum)
+	}
+
+	// maximum single-exposure weight at full volume still fits int64
+	st := newTestState()
+	st.deployments["d1"].Criticality = 5
+	ed := 0
+	adv := &Advisory{Severity: 100, ExploitedDay: &ed}
+	ex := &Exposure{FixBy: 0}
+	if w := st.exposureWeight(ex, st.deployments["d1"], adv, 10); w != 25000 {
+		t.Fatalf("max weight = %d want 25000", w)
+	}
+	const maxOpenExposures = 300 * 600
+	if int64(maxOpenExposures)*25000 >= int64(^uint64(0)>>1) {
+		t.Fatal("max risk could overflow int64")
+	}
+}
+
+func TestReplayBadLastLineAndMiddleFatal(t *testing.T) {
+	dir := t.TempDir()
+	ts := startServer(t, dir)
+	ts.reset(fixtureReset)
+	ts.expect("POST", "/releases", "feed", "r1", `{"package":"libz","version":"1.0.0","day":1}`, 201)
+	before := ts.expect("GET", "/summary", "ops", "", "", 200)
+	ts.stop()
+
+	logPath := filepath.Join(dir, logFileName)
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Repeat("\x00", 16) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	ts2 := startServer(t, dir)
+	after := ts2.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("state changed after bad last line: %s vs %s", before, after)
+	}
+	ts2.expect("POST", "/releases", "feed", "r2", `{"package":"libz","version":"2.0.0","day":2}`, 201)
+	ts2.stop()
+
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.SplitAfter(string(data), "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) < 2 {
+		t.Fatalf("expected multiple log lines, got %d", len(lines))
+	}
+	newLog := lines[0] + "not-json-in-the-middle\n" + strings.Join(lines[1:], "")
+	if err := os.WriteFile(logPath, []byte(newLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := NewState(dir); err == nil {
+		st.Close()
+		t.Fatal("expected replay to reject a bad middle line")
+	}
+}
+
+func TestPersistFailureCallsFatal(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+
+	origFatal := fatalPersist
+	origSync := syncLogFile
+	defer func() {
+		fatalPersist = origFatal
+		syncLogFile = origSync
+	}()
+
+	type persistPanic struct{ err error }
+	fatalCalled := false
+	fatalPersist = func(err error) {
+		fatalCalled = true
+		panic(persistPanic{err})
+	}
+	syncLogFile = func(f *os.File) error { return errors.New("disk full") }
+
+	req := httptest.NewRequest("POST", "/releases",
+		strings.NewReader(`{"package":"libz","version":"1.0.0","day":1}`))
+	req.Header.Set("Authorization", "Bearer feed")
+	req.Header.Set("Idempotency-Key", "fail1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	func() {
+		defer func() { _ = recover() }()
+		newMux(ts.st).ServeHTTP(rec, req)
+	}()
+	if !fatalCalled {
+		t.Fatal("persist failure did not call fatalPersist")
+	}
+}
+
+func TestGroupCommitWaitsForDurableBeforeResponse(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+
+	origSync := syncLogFile
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer func() {
+		unblock()
+		syncLogFile = origSync
+	}()
+	syncLogFile = func(f *os.File) error {
+		startOnce.Do(func() { close(started) })
+		<-release
+		return f.Sync()
+	}
+
+	do := func(method, path, token, key, body string) (int, error) {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, ts.srv.URL+path, rdr)
+		if err != nil {
+			return 0, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil
+	}
+
+	writeRes := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func(i int) {
+			st, err := do("POST", "/releases", "feed", fmt.Sprintf("gc%d", i),
+				fmt.Sprintf(`{"package":"p%d","version":"1.0.0","day":1}`, i))
+			if err == nil && st != 201 {
+				err = fmt.Errorf("status %d", st)
+			}
+			writeRes <- err
+		}(i)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("committer did not start")
+	}
+	// No response may arrive while sync is blocked.
+	select {
+	case err := <-writeRes:
+		t.Fatalf("write returned before fsync: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	getDone := make(chan error, 1)
+	go func() {
+		st, err := do("GET", "/summary", "ops", "", "")
+		if err == nil && st != 200 {
+			err = fmt.Errorf("summary status %d", st)
+		}
+		getDone <- err
+	}()
+	select {
+	case err := <-getDone:
+		t.Fatalf("GET observed unpersisted state: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	for i := 0; i < 2; i++ {
+		if err := <-writeRes; err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case err := <-getDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GET did not complete after commit")
+	}
+}
+
+func TestSyncDirOnFirstLogCreate(t *testing.T) {
+	orig := syncDirHook
+	defer func() { syncDirHook = orig }()
+	calls := 0
+	syncDirHook = func(dir string) {
+		calls++
+		syncDirectory(dir)
+	}
+	dir := t.TempDir()
+	st, err := NewState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls < 1 {
+		t.Fatalf("syncDir not called on first create: calls=%d", calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, logFileName)); err != nil {
+		t.Fatalf("log file missing: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	st2, err := NewState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("syncDir called on reopen: calls=%d", calls)
+	}
+}
+
+func TestJSONCatchAllErrors(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	cases := []struct{ method, path string }{
+		{"GET", "/nope"},
+		{"POST", "/nope"},
+		{"GET", "/releases"},
+		{"PUT", "/summary"},
+		{"DELETE", "/health"},
+	}
+	for _, c := range cases {
+		st, body := ts.req(c.method, c.path, "ops", "", "")
+		if st != 404 {
+			t.Fatalf("%s %s: status %d body %s", c.method, c.path, st, body)
+		}
+		m := decodeMap(t, body)
+		em, ok := m["error"].(map[string]interface{})
+		if !ok || em["code"] != "not_found" || em["message"] == "" {
+			t.Fatalf("%s %s: bad JSON error %s", c.method, c.path, body)
+		}
+	}
+}
+
+func TestQueryIntegerLeadingZeros(t *testing.T) {
+	good := map[string]int64{"0": 0, "1": 1, "100": 100, "500": 500, "9007199254740992": 9007199254740992}
+	for s, want := range good {
+		got, ok := parseStrictInt(s)
+		if !ok || got != want {
+			t.Errorf("parseStrictInt(%q)=(%d,%v) want (%d,true)", s, got, ok, want)
+		}
+	}
+	for _, s := range []string{"", "01", "00", "007", "+1", "-1", "1.0", "1 ", "abc", "9007199254740993"} {
+		if v, ok := parseStrictInt(s); ok {
+			t.Errorf("parseStrictInt(%q)=%d true, want false", s, v)
+		}
+	}
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+	ts.expect("GET", "/exposures?limit=01", "ops", "", "", 422)
+	ts.expect("GET", "/exposures?limit=001", "ops", "", "", 422)
+	ts.expect("GET", "/exposures?limit=1", "ops", "", "", 200)
 }
