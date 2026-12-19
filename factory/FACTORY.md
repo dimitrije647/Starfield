@@ -39,7 +39,11 @@ generic: another team could point them at a different problem unchanged.
    with `git init -b main` and create `band-work/checks/`.
 2. Create four seats with these handles: `architect`, `builder`, `innovator`,
    `challenger`. Name each seat after its handle, ignoring case and punctuation for
-   the mandate filename.
+   the mandate filename. `harness check` matches every seat name in the room against
+   `mandates/<name>.md` this way, so a seat called `arch-Architect` fails gate 1 against
+   `mandates/architect.md`. If these handles are already taken on the Band account,
+   remove the old seats rather than adding a prefix, or rename both the mandate files
+   and every `@handle` in the mandates to match.
 3. Configure each seat's harness and model to match the table above. The three
    OpenCode seats run `opencode-go/deepseek-v4.1-flash` through the hosted OpenCode Go
    provider; configure that provider and any key outside the repository, never in the
