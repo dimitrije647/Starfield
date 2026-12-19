@@ -1,0 +1,667 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type httpError struct {
+	status  int
+	code    string
+	message string
+}
+
+type caller struct {
+	kind   string // "feed" | "scanner" | "ops" | "team"
+	teamID string
+}
+
+func (c caller) identity() string {
+	switch c.kind {
+	case "feed", "scanner", "ops":
+		return c.kind
+	case "team":
+		return "team:" + c.teamID
+	}
+	return ""
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(errorJSON(code, message))
+}
+
+func writeRaw(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func errorJSON(code, message string) []byte {
+	b, _ := json.Marshal(map[string]interface{}{
+		"error": map[string]string{"code": code, "message": message},
+	})
+	return b
+}
+
+func (st *State) authenticate(r *http.Request) (caller, *httpError) {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, "Bearer ") {
+		return caller{}, &httpError{401, "unauthenticated", "missing bearer token"}
+	}
+	token := h[len("Bearer "):]
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	switch token {
+	case st.feedToken:
+		return caller{"feed", ""}, nil
+	case st.scannerToken:
+		return caller{"scanner", ""}, nil
+	case st.opsToken:
+		return caller{"ops", ""}, nil
+	}
+	for id, tok := range st.teams {
+		if tok == token {
+			return caller{"team", id}, nil
+		}
+	}
+	return caller{}, &httpError{401, "unauthenticated", "unknown token"}
+}
+
+// notAllowed writes 403 when the caller's kind is not in allowed.
+func notAllowed(w http.ResponseWriter, c caller, allowed ...string) bool {
+	for _, a := range allowed {
+		if c.kind == a {
+			return false
+		}
+	}
+	writeError(w, 403, "forbidden", "caller is not allowed to make this call")
+	return true
+}
+
+func canonicalize(body []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil {
+		return ""
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+func idempotencyKey(r *http.Request) (string, *httpError) {
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" || len(key) > 200 {
+		return "", &httpError{422, "validation_failed", "missing or invalid Idempotency-Key header"}
+	}
+	return key, nil
+}
+
+// runIdempotent executes the shared tail of every idempotent state-changing
+// POST: repeated-key replay, stale_time, the state transition, storing the
+// completed response, and fsyncing the log before answering. It is called
+// after token, permission, path-id and body validation.
+func (st *State) runIdempotent(
+	w http.ResponseWriter,
+	c caller,
+	path, key, canon string,
+	day int,
+	apply func() (int, []byte, []logRecord),
+) {
+	id := c.identity()
+	ckey := id + "\x00" + key
+
+	st.mu.Lock()
+
+	if rec, ok := st.idempotency[ckey]; ok {
+		if rec.Path != path || rec.Body != canon {
+			st.mu.Unlock()
+			writeError(w, 409, "idempotency_key_reuse", "idempotency key reused with a different request")
+			return
+		}
+		status := rec.Status
+		respBody := append([]byte(nil), rec.ResponseBody...)
+		st.mu.Unlock()
+		writeRaw(w, status, respBody)
+		return
+	}
+
+	var status int
+	var respBody []byte
+	var stateRecs []logRecord
+	if day < st.highestDay {
+		status = 409
+		respBody = errorJSON("stale_time", "day is earlier than the highest accepted day")
+	} else {
+		status, respBody, stateRecs = apply()
+	}
+
+	idemRec := &idempotencyRecord{
+		Caller:       id,
+		Key:          key,
+		Path:         path,
+		Body:         canon,
+		Status:       status,
+		ResponseBody: json.RawMessage(respBody),
+	}
+	st.idempotency[ckey] = idemRec
+
+	recs := make([]logRecord, 0, len(stateRecs)+1)
+	recs = append(recs, stateRecs...)
+	recs = append(recs, logRecordOf("idem", idemRec))
+
+	if err := st.appendRecords(recs); err != nil {
+		st.mu.Unlock()
+		log.Printf("persist error: %v", err)
+		writeError(w, 500, "internal", "failed to persist state")
+		return
+	}
+	st.mu.Unlock()
+	writeRaw(w, status, respBody)
+}
+
+func (st *State) handleTokens(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops") {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	role, teamID, token, day, err := validateTokenBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		if teamID != nil {
+			if _, ok := st.teams[*teamID]; !ok {
+				return 404, errorJSON("not_found", "unknown team"), nil
+			}
+		}
+		if st.tokensHeld[token] {
+			return 409, errorJSON("token_taken", "token is or was held by a caller"), nil
+		}
+		kind := "team"
+		if role != nil {
+			kind = *role
+		}
+		rec := st.applyToken(kind, derefOr(teamID, ""), token, day)
+		var resp []byte
+		if role != nil {
+			resp, _ = json.Marshal(tokenEnvelope{tokenResponse{Role: *role, Day: day}})
+		} else {
+			resp, _ = json.Marshal(tokenEnvelope{tokenResponse{TeamID: *teamID, Day: day}})
+		}
+		return 200, resp, []logRecord{*rec}
+	})
+}
+
+func derefOr(p *string, d string) string {
+	if p == nil {
+		return d
+	}
+	return *p
+}
+
+func (st *State) handleReleases(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "feed") {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	pkg, ver, day, err := validateReleaseBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		if _, ok := st.releases[pkg][ver]; ok {
+			return 409, errorJSON("already_released", "package and version already released"), nil
+		}
+		rec := st.applyRelease(pkg, ver, day)
+		resp, _ := json.Marshal(releaseEnvelope{releaseResponse{pkg, ver, day}})
+		return 201, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handleAdvisories(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "feed") {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	adv, err := validateAdvisoryBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, adv.PublishedDay, func() (int, []byte, []logRecord) {
+		if _, ok := st.advisories[adv.AdvisoryID]; ok {
+			return 409, errorJSON("already_exists", "advisory already exists"), nil
+		}
+		rec := st.applyAdvisory(adv)
+		resp, _ := json.Marshal(advisoryEnvelope{adv})
+		return 201, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handleExploited(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "feed") {
+		return
+	}
+	advID := r.PathValue("id")
+
+	st.mu.Lock()
+	adv, ok := st.advisories[advID]
+	st.mu.Unlock()
+	if !ok {
+		writeError(w, 404, "not_found", "unknown advisory")
+		return
+	}
+
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	day, err := validateExploitedBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		if adv.ExploitedDay != nil {
+			return 409, errorJSON("already_exploited", "advisory already flagged exploited"), nil
+		}
+		rec := st.applyExploited(advID, day)
+		resp, _ := json.Marshal(advisoryEnvelope{adv})
+		return 200, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handleGetAdvisory(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops") {
+		return
+	}
+	advID := r.PathValue("id")
+	st.mu.Lock()
+	adv, ok := st.advisories[advID]
+	if !ok {
+		st.mu.Unlock()
+		writeError(w, 404, "not_found", "unknown advisory")
+		return
+	}
+	resp, _ := json.Marshal(advisoryEnvelope{adv})
+	st.mu.Unlock()
+	writeRaw(w, 200, resp)
+}
+
+func (st *State) handleScans(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "scanner") {
+		return
+	}
+	depID := r.PathValue("id")
+
+	st.mu.Lock()
+	_, ok := st.deployments[depID]
+	st.mu.Unlock()
+	if !ok {
+		writeError(w, 404, "not_found", "unknown deployment")
+		return
+	}
+
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	day, packages, err := validateScanBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		for _, p := range packages {
+			if _, ok := st.releases[p.Package][p.Version]; !ok {
+				return 409, errorJSON("unknown_release", "package and version not released"), nil
+			}
+		}
+		rec := st.applyScan(depID, day, packages)
+		resp, _ := json.Marshal(deploymentEnvelope{st.deployments[depID]})
+		return 200, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops", "team") {
+		return
+	}
+	depID := r.PathValue("id")
+	st.mu.Lock()
+	dep, ok := st.deployments[depID]
+	if !ok {
+		st.mu.Unlock()
+		writeError(w, 404, "not_found", "unknown deployment")
+		return
+	}
+	if c.kind == "team" && dep.TeamID != c.teamID {
+		st.mu.Unlock()
+		writeError(w, 404, "not_found", "unknown deployment")
+		return
+	}
+	resp, _ := json.Marshal(deploymentEnvelope{dep})
+	st.mu.Unlock()
+	writeRaw(w, 200, resp)
+}
+
+func (st *State) handleChanges(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops") {
+		return
+	}
+	depID := r.PathValue("id")
+
+	st.mu.Lock()
+	_, ok := st.deployments[depID]
+	st.mu.Unlock()
+	if !ok {
+		writeError(w, 404, "not_found", "unknown deployment")
+		return
+	}
+
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	day, crit, windows, err := validateChangeBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		rec := st.applyChange(depID, day, crit, windows)
+		resp, _ := json.Marshal(deploymentEnvelope{st.deployments[depID]})
+		return 200, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handlePlans(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops") {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	day, slots, err := validatePlanBody(m)
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	key, he := idempotencyKey(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	canon := canonicalize(body)
+
+	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		if _, ok := st.plans[day]; ok {
+			return 409, errorJSON("already_planned", "a plan already exists for this day"), nil
+		}
+		upgrades := st.computePlan(day, slots)
+		rec := st.applyPlan(day, slots, upgrades)
+		resp, _ := json.Marshal(planEnvelope{planResponse{day, slots, upgrades}})
+		return 201, resp, []logRecord{*rec}
+	})
+}
+
+func (st *State) handleExposures(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops", "team") {
+		return
+	}
+
+	q := r.URL.Query()
+	limit := 100
+	if vs, ok := q["limit"]; ok {
+		n, err := strconv.Atoi(vs[0])
+		if err != nil || n < 1 || n > 500 {
+			writeError(w, 422, "validation_failed", "limit must be an integer from 1 to 500")
+			return
+		}
+		limit = n
+	}
+	var afterDep, afterAdv string
+	if vs, ok := q["after"]; ok {
+		parts := strings.Split(vs[0], "/")
+		if len(parts) != 2 || !idRe.MatchString(parts[0]) || !idRe.MatchString(parts[1]) {
+			writeError(w, 422, "validation_failed", "after must be two ids joined by /")
+			return
+		}
+		afterDep, afterAdv = parts[0], parts[1]
+	}
+	var depFilter string
+	hasDepFilter := false
+	if vs, ok := q["deployment_id"]; ok {
+		depFilter = vs[0]
+		hasDepFilter = true
+	}
+
+	st.mu.Lock()
+	if hasDepFilter {
+		dep, ok := st.deployments[depFilter]
+		if !ok {
+			st.mu.Unlock()
+			writeError(w, 404, "not_found", "unknown deployment")
+			return
+		}
+		if c.kind == "team" && dep.TeamID != c.teamID {
+			st.mu.Unlock()
+			writeError(w, 404, "not_found", "unknown deployment")
+			return
+		}
+	}
+
+	items := make([]*Exposure, 0, len(st.exposures))
+	for _, ex := range st.exposures {
+		items = append(items, ex)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].DeploymentID != items[j].DeploymentID {
+			return items[i].DeploymentID < items[j].DeploymentID
+		}
+		return items[i].AdvisoryID < items[j].AdvisoryID
+	})
+
+	out := make([]exposureResponse, 0)
+	hasMore := false
+	for _, ex := range items {
+		if c.kind == "team" {
+			if dep := st.deployments[ex.DeploymentID]; dep.TeamID != c.teamID {
+				continue
+			}
+		}
+		if hasDepFilter && ex.DeploymentID != depFilter {
+			continue
+		}
+		if afterDep != "" {
+			if ex.DeploymentID < afterDep || (ex.DeploymentID == afterDep && ex.AdvisoryID <= afterAdv) {
+				continue
+			}
+		}
+		if len(out) == limit {
+			hasMore = true
+			break
+		}
+		out = append(out, st.exposureToResponse(ex))
+	}
+	resp, _ := json.Marshal(exposuresEnvelope{out, hasMore})
+	st.mu.Unlock()
+	writeRaw(w, 200, resp)
+}
+
+func (st *State) exposureToResponse(ex *Exposure) exposureResponse {
+	adv := st.advisories[ex.AdvisoryID]
+	exploited := adv.ExploitedDay != nil
+	overdue := st.highestDay > ex.FixBy
+	return exposureResponse{
+		DeploymentID: ex.DeploymentID,
+		AdvisoryID:   ex.AdvisoryID,
+		Package:      ex.Package,
+		Version:      ex.Version,
+		OpenedDay:    ex.OpenedDay,
+		FixBy:        ex.FixBy,
+		Exploited:    exploited,
+		Overdue:      overdue,
+	}
+}
+
+func (st *State) handleSummary(w http.ResponseWriter, r *http.Request) {
+	c, he := st.authenticate(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
+		return
+	}
+	if notAllowed(w, c, "ops") {
+		return
+	}
+	st.mu.Lock()
+	day := st.highestDay
+	open, overdue, exploitedOpen := 0, 0, 0
+	var risk int64
+	for _, ex := range st.exposures {
+		dep := st.deployments[ex.DeploymentID]
+		adv := st.advisories[ex.AdvisoryID]
+		open++
+		if day > ex.FixBy {
+			overdue++
+		}
+		if adv.ExploitedDay != nil {
+			exploitedOpen++
+		}
+		risk += st.exposureWeight(ex, dep, adv, day)
+	}
+	resp, _ := json.Marshal(summaryEnvelope{day, open, overdue, exploitedOpen, risk})
+	st.mu.Unlock()
+	writeRaw(w, 200, resp)
+}
