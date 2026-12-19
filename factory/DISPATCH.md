@@ -1,0 +1,125 @@
+# DISPATCH.md
+
+Paste exactly one dispatch per stage into the room — the per-stage message, or the
+all-stages message once at kickoff. It is the stage's only human input: add no design
+hints, verdicts, or later-stage material, and send nothing between dispatches. Replace
+every `<...>` placeholder before pasting, and insert the opening `@architect` with the
+mention picker so it is a real mention.
+
+Placeholders:
+- `<WORKSPACE>`: absolute path holding `starfield-buildathon-2026/` and `band-work/`.
+- `<KICKOFF>`: `<WORKSPACE>/starfield-buildathon-2026`.
+- `<TRACK>`: the track name.
+- `<N>`: the stage number, 1 to 4.
+- `<SPECS>`: the track's `spec/` directory under `<KICKOFF>/challenges/<TRACK>/`.
+
+## Per-stage dispatch (default)
+
+Copy from `BEGIN` to `END`:
+
+--- BEGIN ---
+@architect You are the lead seat for our factory. Build stage <N> and coordinate the
+other seats through their mandates.
+
+Workspace root: <WORKSPACE>
+Kickoff folder: <KICKOFF>
+Harness Python: <KICKOFF>/.venv/bin/python
+Track: <TRACK>
+Result repository: <WORKSPACE>/band-work/result
+Spec for this stage: <SPECS>/stage-<N>.md
+
+Pass these paths and commands to the verifier in your first handoff; only the verifier
+runs them. Run harness commands from <KICKOFF> with the Harness Python above:
+  cd <KICKOFF>
+  .venv/bin/python -m harness run --track <TRACK> --repo <WORKSPACE>/band-work/result \
+    --stage <N> --out <WORKSPACE>/band-work/checks/s<N>-NN
+
+Use a fresh `NN` for every run (`s<N>-01`, `s<N>-02`, …) because `--out` must not exist.
+The verifier's final check of the stage runs in isolated mode before you freeze the
+folder:
+  cd <KICKOFF>
+  .venv/bin/python -m harness run --track <TRACK> --repo <WORKSPACE>/band-work/result \
+    --stage <N> --mode isolated --out <WORKSPACE>/band-work/checks/s<N>-final
+
+Done means the harness verdict line reads `claimed stage: <N>`; the next stage's line,
+when there is one, is expected to fail and is not a failure.
+
+Stage 1 starts from an empty `stage-1/`. Every later stage copies the frozen previous
+folder to its new `stage-<N>/` and strips any nested `.git` from the copy. Each stage
+folder is a complete, buildable service with its own Dockerfile, RUN.md, and source;
+commit to the result repository only.
+
+Open this stage's spec and other stage material — the checks under
+`challenges/<TRACK>/test/stage_<N>/` and the simulator
+`challenges/<TRACK>/test/world_<N>.py` — only when this stage starts, never before. Do
+not open a later stage's spec or material until the current stage folder is frozen,
+and never change a frozen or earlier stage folder.
+
+Send your first handoff of the stage to the verifier with the complete task and full
+requirements. The verifier replies with a numbered requirement list; split the work and
+hand it to the implementers with that list. The verifier alone runs the official checks,
+one at a time; implementers run only their own builds and unit tests. Make every
+handoff and reply by @handle carrying the complete task and complete requirements, split
+into numbered messages if long.
+
+Work in parallel where independent, but run one official check at a time. From this
+dispatch until your final report, ask no one for clarification, approval,
+confirmation, or a decision. If the band cannot proceed, record the blocker and
+evidence as the stage outcome.
+--- END ---
+
+## All-stages-at-once dispatch
+
+Give the lead the full sequence up front by spec file. The lead opens each spec and
+each stage's other material only when that stage starts. Replace the placeholders and
+paste nothing else.
+
+--- BEGIN ---
+@architect You are the lead seat for our factory. Build all four stages, coordinating
+the other seats and keeping every stage in its own complete, buildable folder.
+
+Workspace root: <WORKSPACE>
+Kickoff folder: <KICKOFF>
+Harness Python: <KICKOFF>/.venv/bin/python
+Track: <TRACK>
+Result repository: <WORKSPACE>/band-work/result
+Specs: <SPECS>/stage-1.md through <SPECS>/stage-4.md
+Stage folders: stage-1/, stage-2/, stage-3/, stage-4/
+
+Stage 1 starts from an empty `stage-1/`. At the start of each later stage, copy the
+frozen previous folder to `stage-<N>/` and strip any nested `.git` from the copy. Each
+stage folder is a complete, buildable service with its own Dockerfile, RUN.md, and
+source; commit to the result repository only. Open each stage's spec and other stage
+material — the checks under `challenges/<TRACK>/test/stage_<N>/` and the simulator
+`challenges/<TRACK>/test/world_<N>.py` — only when that stage starts, never before.
+Never change a frozen or earlier stage folder.
+
+Pass these paths and commands to the verifier in your first handoff of each stage; only
+the verifier runs them. For each stage <N>, run harness commands from <KICKOFF> with
+the Harness Python above:
+  cd <KICKOFF>
+  .venv/bin/python -m harness run --track <TRACK> --repo <WORKSPACE>/band-work/result \
+    --stage <N> --out <WORKSPACE>/band-work/checks/s<N>-NN
+
+Use a fresh `NN` for every run (`s<N>-01`, `s<N>-02`, …) because `--out` must not exist.
+The verifier's final check of each stage runs in isolated mode before you freeze the
+folder:
+  cd <KICKOFF>
+  .venv/bin/python -m harness run --track <TRACK> --repo <WORKSPACE>/band-work/result \
+    --stage <N> --mode isolated --out <WORKSPACE>/band-work/checks/s<N>-final
+
+Done means the harness verdict line reads `claimed stage: <N>`; the next stage's line,
+when there is one, is expected to fail and is not a failure.
+
+Send your first handoff of each stage to the verifier with the complete task and full
+requirements. The verifier replies with a numbered requirement list; split the work and
+hand it to the implementers with that list. The verifier alone runs the official checks,
+one at a time; implementers run only their own builds and unit tests. Make every
+handoff and reply by @handle carrying the complete task and complete requirements, split
+into numbered messages if long.
+
+Work in parallel where independent, but run one official check at a time. From this
+dispatch until your final report, ask no one for clarification, approval,
+confirmation, or a decision. If the band cannot proceed, record the blocker and
+evidence as the stage outcome.
+--- END ---
