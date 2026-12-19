@@ -1,22 +1,51 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
+	"strings"
+	"unicode/utf8"
 )
 
+// The export format is versioned and the integrity check covers the content
+// bytes only (canonicalized JSON), not any code version, so a later stage of
+// the service can import this stage's export.
 const exportFormat = "exposure-export-v1"
 
 type exportDoc struct {
 	Format   string          `json:"format"`
 	Checksum string          `json:"checksum"`
 	Content  json.RawMessage `json:"content"`
+}
+
+func canonicalJSON(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing data after JSON value")
+	}
+	return json.Marshal(v)
+}
+
+func contentChecksum(content []byte) (string, error) {
+	canon, err := canonicalJSON(content)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canon)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // handleExport returns the state-transfer document.
@@ -29,14 +58,19 @@ func (st *State) handleExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "failed to marshal state")
 		return
 	}
-	sum := sha256.Sum256(contentBytes)
+	st.mu.Unlock()
+
+	checksum, err := contentChecksum(contentBytes)
+	if err != nil {
+		writeError(w, 500, "internal", "failed to checksum state")
+		return
+	}
 	doc := exportDoc{
 		Format:   exportFormat,
-		Checksum: hex.EncodeToString(sum[:]),
+		Checksum: checksum,
 		Content:  json.RawMessage(contentBytes),
 	}
 	out, err := json.Marshal(doc)
-	st.mu.Unlock()
 	if err != nil {
 		writeError(w, 500, "internal", "failed to marshal document")
 		return
@@ -53,36 +87,56 @@ func (st *State) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := objectFields(json.RawMessage(body))
 	if err != nil {
-		writeError(w, 422, "validation_failed", "invalid document")
+		writeError(w, 422, "validation_failed", err.Error())
 		return
 	}
 	if err := checkFields(m, "format", "checksum", "content"); err != nil {
-		writeError(w, 422, "validation_failed", "invalid document")
+		writeError(w, 422, "validation_failed", err.Error())
 		return
 	}
 	format, err := requireString(m, "format")
-	if err != nil || format != exportFormat {
+	if err != nil {
+		writeError(w, 422, "validation_failed", err.Error())
+		return
+	}
+	if format != exportFormat {
 		writeError(w, 422, "validation_failed", "document was not produced by this service")
 		return
 	}
 	checksum, err := requireString(m, "checksum")
 	if err != nil {
-		writeError(w, 422, "validation_failed", "invalid document")
+		writeError(w, 422, "validation_failed", err.Error())
 		return
 	}
 	contentRaw, ok := m["content"]
 	if !ok {
-		writeError(w, 422, "validation_failed", "invalid document")
+		writeError(w, 422, "validation_failed", "missing field \"content\"")
 		return
 	}
-	sum := sha256.Sum256(contentRaw)
-	if hex.EncodeToString(sum[:]) != checksum {
+	trimmed := bytes.TrimSpace(contentRaw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		writeError(w, 422, "validation_failed", "invalid document content")
+		return
+	}
+	want, err := contentChecksum(trimmed)
+	if err != nil {
+		writeError(w, 422, "validation_failed", "invalid document content")
+		return
+	}
+	if want != checksum {
 		writeError(w, 422, "validation_failed", "document checksum mismatch")
 		return
 	}
 
 	var snap snapshotContent
-	if err := json.Unmarshal(contentRaw, &snap); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&snap); err != nil {
+		writeError(w, 422, "validation_failed", "invalid document content")
+		return
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
 		writeError(w, 422, "validation_failed", "invalid document content")
 		return
 	}
@@ -95,6 +149,7 @@ func (st *State) handleImport(w http.ResponseWriter, r *http.Request) {
 	err = st.replaceState(&snap)
 	st.mu.Unlock()
 	if err != nil {
+		log.Printf("import persist error: %v", err)
 		writeError(w, 500, "internal", "failed to persist state")
 		return
 	}
@@ -144,144 +199,11 @@ func (st *State) handleReset(w http.ResponseWriter, r *http.Request) {
 	err = st.replaceState(snap)
 	st.mu.Unlock()
 	if err != nil {
+		log.Printf("reset persist error: %v", err)
 		writeError(w, 500, "internal", "failed to persist state")
 		return
 	}
 	w.WriteHeader(204)
-}
-
-func validateResetBody(m map[string]json.RawMessage) ([]teamSnapshot, []*Deployment, string, string, string, error) {
-	if err := checkFields(m, "teams", "deployments", "feed_token", "scanner_token", "ops_token"); err != nil {
-		return nil, nil, "", "", "", err
-	}
-	teamsRaw, ok := m["teams"]
-	if !ok {
-		return nil, nil, "", "", "", errors.New("missing field \"teams\"")
-	}
-	teamArr, err := parseArray(teamsRaw)
-	if err != nil {
-		return nil, nil, "", "", "", err
-	}
-	teams := make([]teamSnapshot, 0, len(teamArr))
-	teamIDs := map[string]bool{}
-	tokens := map[string]bool{}
-	for _, traw := range teamArr {
-		tm, err := objectFields(traw)
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if err := checkFields(tm, "team_id", "token"); err != nil {
-			return nil, nil, "", "", "", err
-		}
-		id, err := requireString(tm, "team_id")
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if !idRe.MatchString(id) {
-			return nil, nil, "", "", "", fmt.Errorf("invalid team_id %q", id)
-		}
-		if teamIDs[id] {
-			return nil, nil, "", "", "", fmt.Errorf("duplicate team_id %q", id)
-		}
-		tok, err := requireString(tm, "token")
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if tok == "" {
-			return nil, nil, "", "", "", errors.New("token must be non-empty")
-		}
-		if tokens[tok] {
-			return nil, nil, "", "", "", errors.New("duplicate token")
-		}
-		teamIDs[id] = true
-		tokens[tok] = true
-		teams = append(teams, teamSnapshot{id, tok})
-	}
-
-	feed, err := requireString(m, "feed_token")
-	if err != nil {
-		return nil, nil, "", "", "", err
-	}
-	scanner, err := requireString(m, "scanner_token")
-	if err != nil {
-		return nil, nil, "", "", "", err
-	}
-	ops, err := requireString(m, "ops_token")
-	if err != nil {
-		return nil, nil, "", "", "", err
-	}
-	for _, tok := range []string{feed, scanner, ops} {
-		if tok == "" {
-			return nil, nil, "", "", "", errors.New("token must be non-empty")
-		}
-		if tokens[tok] {
-			return nil, nil, "", "", "", errors.New("duplicate token")
-		}
-		tokens[tok] = true
-	}
-
-	depsRaw, ok := m["deployments"]
-	if !ok {
-		return nil, nil, "", "", "", errors.New("missing field \"deployments\"")
-	}
-	depArr, err := parseArray(depsRaw)
-	if err != nil {
-		return nil, nil, "", "", "", err
-	}
-	deployments := make([]*Deployment, 0, len(depArr))
-	depIDs := map[string]bool{}
-	for _, draw := range depArr {
-		dm, err := objectFields(draw)
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if err := checkFields(dm, "deployment_id", "team_id", "criticality", "windows"); err != nil {
-			return nil, nil, "", "", "", err
-		}
-		id, err := requireString(dm, "deployment_id")
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if !idRe.MatchString(id) {
-			return nil, nil, "", "", "", fmt.Errorf("invalid deployment_id %q", id)
-		}
-		if depIDs[id] {
-			return nil, nil, "", "", "", fmt.Errorf("duplicate deployment_id %q", id)
-		}
-		tid, err := requireString(dm, "team_id")
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if !teamIDs[tid] {
-			return nil, nil, "", "", "", fmt.Errorf("deployment team_id %q not listed", tid)
-		}
-		crit, err := requireInt(dm, "criticality")
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		if crit < 1 || crit > 5 {
-			return nil, nil, "", "", "", errors.New("criticality must be between 1 and 5")
-		}
-		windowsRaw, ok := dm["windows"]
-		if !ok {
-			return nil, nil, "", "", "", errors.New("missing field \"windows\"")
-		}
-		windows, err := parseWindows(windowsRaw)
-		if err != nil {
-			return nil, nil, "", "", "", err
-		}
-		depIDs[id] = true
-		deployments = append(deployments, &Deployment{
-			DeploymentID: id,
-			TeamID:       tid,
-			Criticality:  crit,
-			Windows:      windows,
-			Packages:     []PackageVersion{},
-			LastScanDay:  nil,
-		})
-	}
-
-	return teams, deployments, feed, scanner, ops, nil
 }
 
 // ---- full snapshot validation for import ----
@@ -322,6 +244,15 @@ func validateRangesSlice(ranges []Range) error {
 }
 
 func validateSnapshot(s *snapshotContent) error {
+	if s.Teams == nil || s.TokensHeld == nil || s.Deployments == nil ||
+		s.Releases == nil || s.Advisories == nil || s.Exposures == nil ||
+		s.Plans == nil || s.Idempotency == nil {
+		return errors.New("missing state arrays in snapshot")
+	}
+	if s.HighestDay < 0 {
+		return errors.New("bad highest day")
+	}
+
 	teamIDs := map[string]bool{}
 	teamTokens := map[string]bool{}
 	for _, t := range s.Teams {
@@ -340,33 +271,47 @@ func validateSnapshot(s *snapshotContent) error {
 		teamIDs[t.TeamID] = true
 		teamTokens[t.Token] = true
 	}
-	for _, tok := range []string{s.FeedToken, s.ScannerToken, s.OpsToken} {
-		if tok == "" {
-			return errors.New("empty token")
+
+	freshEmpty := len(s.Teams) == 0 && len(s.TokensHeld) == 0 &&
+		s.FeedToken == "" && s.ScannerToken == "" && s.OpsToken == ""
+	if !freshEmpty {
+		for _, tok := range []string{s.FeedToken, s.ScannerToken, s.OpsToken} {
+			if tok == "" {
+				return errors.New("empty token")
+			}
+			if teamTokens[tok] {
+				return errors.New("duplicate token")
+			}
+			teamTokens[tok] = true
 		}
-		if teamTokens[tok] {
-			return errors.New("duplicate token")
-		}
-		teamTokens[tok] = true
 	}
 
 	held := map[string]bool{}
+	if len(s.TokensHeld) == 0 && !freshEmpty {
+		return errors.New("no held tokens")
+	}
 	for _, t := range s.TokensHeld {
 		if t == "" {
 			return errors.New("empty held token")
 		}
+		if held[t] {
+			return errors.New("duplicate held token")
+		}
 		held[t] = true
 	}
-	for _, t := range s.Teams {
-		if !held[t.Token] {
-			return errors.New("held tokens missing a team token")
+	if !freshEmpty {
+		for _, t := range s.Teams {
+			if !held[t.Token] {
+				return errors.New("held tokens missing a team token")
+			}
 		}
-	}
-	if !held[s.FeedToken] || !held[s.ScannerToken] || !held[s.OpsToken] {
-		return errors.New("held tokens missing a caller token")
+		if !held[s.FeedToken] || !held[s.ScannerToken] || !held[s.OpsToken] {
+			return errors.New("held tokens missing a caller token")
+		}
 	}
 
 	depIDs := map[string]bool{}
+	depPackages := map[string]map[string]string{}
 	for _, d := range s.Deployments {
 		if !idRe.MatchString(d.DeploymentID) {
 			return errors.New("invalid deployment_id")
@@ -383,7 +328,12 @@ func validateSnapshot(s *snapshotContent) error {
 		if err := validateWindowsSlice(d.Windows); err != nil {
 			return err
 		}
+		if d.Packages == nil {
+			return errors.New("missing deployment packages array")
+		}
 		seen := map[string]bool{}
+		last := ""
+		pmap := map[string]string{}
 		for _, p := range d.Packages {
 			if !packageNameRe.MatchString(p.Package) {
 				return errors.New("invalid package name")
@@ -391,15 +341,22 @@ func validateSnapshot(s *snapshotContent) error {
 			if !isValidVersion(p.Version) {
 				return errors.New("invalid version")
 			}
-			if seen[p.Package] {
-				return errors.New("duplicate package")
+			if seen[p.Package] || (last != "" && p.Package < last) {
+				return errors.New("packages out of order or duplicate")
 			}
+			last = p.Package
 			seen[p.Package] = true
+			pmap[p.Package] = p.Version
 		}
-		if d.LastScanDay != nil && *d.LastScanDay < 0 {
-			return errors.New("bad last_scan_day")
+		if d.LastScanDay != nil {
+			if *d.LastScanDay < 0 || *d.LastScanDay > s.HighestDay {
+				return errors.New("bad last_scan_day")
+			}
+		} else if len(d.Packages) > 0 {
+			return errors.New("packages without a scan")
 		}
 		depIDs[d.DeploymentID] = true
+		depPackages[d.DeploymentID] = pmap
 	}
 
 	released := map[string]bool{}
@@ -415,12 +372,10 @@ func validateSnapshot(s *snapshotContent) error {
 			return errors.New("duplicate release")
 		}
 		released[k] = true
-		if r.Day < 0 {
+		if r.Day < 0 || r.Day > s.HighestDay {
 			return errors.New("bad release day")
 		}
 	}
-
-	// deployment packages must reference released versions
 	for _, d := range s.Deployments {
 		for _, p := range d.Packages {
 			if !released[p.Package+"\x00"+p.Version] {
@@ -429,12 +384,12 @@ func validateSnapshot(s *snapshotContent) error {
 		}
 	}
 
-	advIDs := map[string]bool{}
+	advByID := map[string]*Advisory{}
 	for _, a := range s.Advisories {
 		if !idRe.MatchString(a.AdvisoryID) {
 			return errors.New("invalid advisory_id")
 		}
-		if advIDs[a.AdvisoryID] {
+		if _, dup := advByID[a.AdvisoryID]; dup {
 			return errors.New("duplicate advisory")
 		}
 		if !packageNameRe.MatchString(a.Package) {
@@ -449,13 +404,15 @@ func validateSnapshot(s *snapshotContent) error {
 		if a.Likelihood < 0 || a.Likelihood > 1000 {
 			return errors.New("likelihood out of range")
 		}
-		if a.PublishedDay < 0 {
+		if a.PublishedDay < 0 || a.PublishedDay > s.HighestDay {
 			return errors.New("bad published_day")
 		}
-		if a.ExploitedDay != nil && *a.ExploitedDay < a.PublishedDay {
-			return errors.New("exploited before published")
+		if a.ExploitedDay != nil {
+			if *a.ExploitedDay < a.PublishedDay || *a.ExploitedDay > s.HighestDay {
+				return errors.New("bad exploited_day")
+			}
 		}
-		advIDs[a.AdvisoryID] = true
+		advByID[a.AdvisoryID] = a
 	}
 
 	expSeen := map[string]bool{}
@@ -463,7 +420,8 @@ func validateSnapshot(s *snapshotContent) error {
 		if !depIDs[e.DeploymentID] {
 			return errors.New("exposure deployment unknown")
 		}
-		if !advIDs[e.AdvisoryID] {
+		adv := advByID[e.AdvisoryID]
+		if adv == nil {
 			return errors.New("exposure advisory unknown")
 		}
 		k := e.DeploymentID + "\x00" + e.AdvisoryID
@@ -471,16 +429,6 @@ func validateSnapshot(s *snapshotContent) error {
 			return errors.New("duplicate exposure")
 		}
 		expSeen[k] = true
-		var adv *Advisory
-		for _, a := range s.Advisories {
-			if a.AdvisoryID == e.AdvisoryID {
-				adv = a
-				break
-			}
-		}
-		if adv == nil {
-			return errors.New("exposure advisory missing")
-		}
 		if e.Package != adv.Package {
 			return errors.New("exposure package mismatch")
 		}
@@ -490,7 +438,10 @@ func validateSnapshot(s *snapshotContent) error {
 		if !adv.containsVersion(e.Version) {
 			return errors.New("exposure version not in range")
 		}
-		if e.OpenedDay < 0 {
+		if depPackages[e.DeploymentID][e.Package] != e.Version {
+			return errors.New("exposure does not match deployment packages")
+		}
+		if e.OpenedDay < adv.PublishedDay || e.OpenedDay > s.HighestDay {
 			return errors.New("bad opened_day")
 		}
 		if e.FixBy != fixBy(adv.Severity, e.OpenedDay) {
@@ -498,13 +449,25 @@ func validateSnapshot(s *snapshotContent) error {
 		}
 	}
 
+	planDays := map[int]bool{}
 	for _, p := range s.Plans {
-		if p.Day < 0 {
+		if p.Day < 0 || p.Day > s.HighestDay {
 			return errors.New("bad plan day")
 		}
+		if planDays[p.Day] {
+			return errors.New("duplicate plan day")
+		}
+		planDays[p.Day] = true
 		if p.Slots < 0 || p.Slots > 1000 {
 			return errors.New("slots out of range")
 		}
+		if p.Upgrades == nil {
+			return errors.New("missing upgrades array")
+		}
+		if len(p.Upgrades) > p.Slots {
+			return errors.New("too many upgrades")
+		}
+		seenUpgrade := map[string]bool{}
 		for _, u := range p.Upgrades {
 			if !depIDs[u.DeploymentID] {
 				return errors.New("plan deployment unknown")
@@ -518,26 +481,50 @@ func validateSnapshot(s *snapshotContent) error {
 			if !released[u.Package+"\x00"+u.Version] {
 				return errors.New("plan version not released")
 			}
+			uk := u.DeploymentID + "\x00" + u.Package
+			if seenUpgrade[uk] {
+				return errors.New("duplicate plan upgrade")
+			}
+			seenUpgrade[uk] = true
 		}
 	}
 
+	idemSeen := map[string]bool{}
 	for _, rec := range s.Idempotency {
-		if rec.Caller == "" || rec.Key == "" || len(rec.Key) > 200 || rec.Path == "" {
-			return errors.New("bad idempotency record")
+		validCaller := false
+		switch rec.Caller {
+		case "feed", "scanner", "ops":
+			validCaller = true
+		default:
+			if strings.HasPrefix(rec.Caller, "team:") {
+				validCaller = teamIDs[strings.TrimPrefix(rec.Caller, "team:")]
+			}
+		}
+		if !validCaller {
+			return errors.New("bad idempotency caller")
+		}
+		if rec.Key == "" || utf8.RuneCountInString(rec.Key) > 200 {
+			return errors.New("bad idempotency key")
+		}
+		ck := rec.Caller + "\x00" + rec.Key
+		if idemSeen[ck] {
+			return errors.New("duplicate idempotency record")
+		}
+		idemSeen[ck] = true
+		if !strings.HasPrefix(rec.Path, "/") {
+			return errors.New("bad idempotency path")
 		}
 		if rec.Status < 100 || rec.Status > 599 {
 			return errors.New("bad idempotency status")
 		}
-		if !json.Valid([]byte(rec.Body)) {
+		bt := bytes.TrimSpace([]byte(rec.Body))
+		if len(bt) == 0 || bt[0] != '{' || !json.Valid(bt) {
 			return errors.New("bad idempotency body")
 		}
-		if !json.Valid(rec.ResponseBody) {
+		if len(bytes.TrimSpace(rec.ResponseBody)) == 0 || !json.Valid(rec.ResponseBody) {
 			return errors.New("bad idempotency response")
 		}
 	}
 
-	if s.HighestDay < 0 {
-		return errors.New("bad highest day")
-	}
 	return nil
 }

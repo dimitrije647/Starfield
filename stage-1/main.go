@@ -6,21 +6,7 @@ import (
 	"os"
 )
 
-func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
-	dataDir := os.Getenv("DATA_DIR")
-	if dataDir == "" {
-		dataDir = "/data"
-	}
-
-	st, err := NewState(dataDir)
-	if err != nil {
-		log.Fatalf("init: %v", err)
-	}
-
+func newMux(st *State) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -41,8 +27,25 @@ func main() {
 	mux.HandleFunc("GET /exposures", st.handleExposures)
 	mux.HandleFunc("POST /plans", st.handlePlans)
 	mux.HandleFunc("GET /summary", st.handleSummary)
+	return mux
+}
 
-	srv := &http.Server{Addr: ":" + port, Handler: mux}
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "/data"
+	}
+
+	st, err := NewState(dataDir)
+	if err != nil {
+		log.Fatalf("init: %v", err)
+	}
+
+	srv := &http.Server{Addr: ":" + port, Handler: newMux(st)}
 	log.Printf("listening on :%s, data dir %s", port, dataDir)
 	log.Fatal(srv.ListenAndServe())
 }

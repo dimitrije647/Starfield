@@ -1,10 +1,6 @@
 package main
 
-import (
-	"regexp"
-	"strconv"
-	"strings"
-)
+import "regexp"
 
 // A version is MAJOR.MINOR.PATCH: three non-negative integers of at most 9
 // digits each, no leading zero (0 itself allowed), nothing else.
@@ -20,35 +16,49 @@ func isValidVersion(s string) bool {
 
 type version [3]int
 
+// parseVersion parses a string already known to be a valid version.
 func parseVersion(s string) version {
-	parts := strings.Split(s, ".")
-	a, _ := strconv.Atoi(parts[0])
-	b, _ := strconv.Atoi(parts[1])
-	c, _ := strconv.Atoi(parts[2])
-	return version{a, b, c}
+	var v version
+	idx := 0
+	for part := 0; part < 3; part++ {
+		n := 0
+		for idx < len(s) && s[idx] != '.' {
+			n = n*10 + int(s[idx]-'0')
+			idx++
+		}
+		v[part] = n
+		idx++ // skip '.'
+	}
+	return v
 }
 
-// compareVersions returns -1 if a < b, 0 if a == b, 1 if a > b.
-func compareVersions(a, b string) int {
-	pa := parseVersion(a)
-	pb := parseVersion(b)
+func compareParsed(a, b version) int {
 	for i := 0; i < 3; i++ {
-		if pa[i] < pb[i] {
+		if a[i] < b[i] {
 			return -1
 		}
-		if pa[i] > pb[i] {
+		if a[i] > b[i] {
 			return 1
 		}
 	}
 	return 0
 }
 
+// compareVersions returns -1 if a < b, 0 if a == b, 1 if a > b.
+func compareVersions(a, b string) int {
+	return compareParsed(parseVersion(a), parseVersion(b))
+}
+
 // contains reports whether v is inside the range.
 func (r Range) contains(v string) bool {
-	if r.Introduced != nil && compareVersions(v, *r.Introduced) < 0 {
+	return r.containsParsed(parseVersion(v))
+}
+
+func (r Range) containsParsed(v version) bool {
+	if r.Introduced != nil && compareParsed(v, parseVersion(*r.Introduced)) < 0 {
 		return false
 	}
-	if r.Fixed != nil && compareVersions(v, *r.Fixed) >= 0 {
+	if r.Fixed != nil && compareParsed(v, parseVersion(*r.Fixed)) >= 0 {
 		return false
 	}
 	return true
@@ -59,6 +69,42 @@ func (a *Advisory) containsVersion(v string) bool {
 		if r.contains(v) {
 			return true
 		}
+	}
+	return false
+}
+
+// parsedRange is a range with pre-parsed bounds for hot loops.
+type parsedRange struct {
+	hasIntro bool
+	intro    version
+	hasFixed bool
+	fixed    version
+}
+
+func parseAdvisoryRanges(a *Advisory) []parsedRange {
+	out := make([]parsedRange, len(a.Ranges))
+	for i, r := range a.Ranges {
+		if r.Introduced != nil {
+			out[i].hasIntro = true
+			out[i].intro = parseVersion(*r.Introduced)
+		}
+		if r.Fixed != nil {
+			out[i].hasFixed = true
+			out[i].fixed = parseVersion(*r.Fixed)
+		}
+	}
+	return out
+}
+
+func inParsedRanges(rs []parsedRange, v version) bool {
+	for _, r := range rs {
+		if r.hasIntro && compareParsed(v, r.intro) < 0 {
+			continue
+		}
+		if r.hasFixed && compareParsed(v, r.fixed) >= 0 {
+			continue
+		}
+		return true
 	}
 	return false
 }

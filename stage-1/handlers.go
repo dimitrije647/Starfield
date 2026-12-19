@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -57,19 +56,23 @@ func (st *State) authenticate(r *http.Request) (caller, *httpError) {
 		return caller{}, &httpError{401, "unauthenticated", "missing bearer token"}
 	}
 	token := h[len("Bearer "):]
+	if token == "" {
+		return caller{}, &httpError{401, "unauthenticated", "missing bearer token"}
+	}
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	switch token {
-	case st.feedToken:
+	if st.feedToken != "" && token == st.feedToken {
 		return caller{"feed", ""}, nil
-	case st.scannerToken:
+	}
+	if st.scannerToken != "" && token == st.scannerToken {
 		return caller{"scanner", ""}, nil
-	case st.opsToken:
+	}
+	if st.opsToken != "" && token == st.opsToken {
 		return caller{"ops", ""}, nil
 	}
 	for id, tok := range st.teams {
-		if tok == token {
+		if tok != "" && tok == token {
 			return caller{"team", id}, nil
 		}
 	}
@@ -87,11 +90,17 @@ func notAllowed(w http.ResponseWriter, c caller, allowed ...string) bool {
 	return true
 }
 
+// canonicalize returns a stable JSON encoding of body for idempotency
+// comparison. The body has already been validated as a JSON object.
 func canonicalize(body []byte) string {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var v interface{}
 	if err := dec.Decode(&v); err != nil {
+		return ""
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
 		return ""
 	}
 	out, err := json.Marshal(v)
@@ -103,10 +112,22 @@ func canonicalize(body []byte) string {
 
 func idempotencyKey(r *http.Request) (string, *httpError) {
 	key := r.Header.Get("Idempotency-Key")
-	if key == "" || len(key) > 200 {
-		return "", &httpError{422, "validation_failed", "missing or invalid Idempotency-Key header"}
+	if err := validateIdempotencyKey(key); err != nil {
+		return "", &httpError{422, "validation_failed", err.Error()}
 	}
 	return key, nil
+}
+
+func readObjectBody(r *http.Request) ([]byte, map[string]json.RawMessage, *httpError) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, nil, &httpError{422, "validation_failed", "failed to read body"}
+	}
+	m, err := objectFields(json.RawMessage(body))
+	if err != nil {
+		return nil, nil, &httpError{422, "validation_failed", err.Error()}
+	}
+	return body, m, nil
 }
 
 // runIdempotent executes the shared tail of every idempotent state-changing
@@ -156,18 +177,21 @@ func (st *State) runIdempotent(
 		Status:       status,
 		ResponseBody: json.RawMessage(respBody),
 	}
-	st.idempotency[ckey] = idemRec
 
 	recs := make([]logRecord, 0, len(stateRecs)+1)
 	recs = append(recs, stateRecs...)
 	recs = append(recs, logRecordOf("idem", idemRec))
 
-	if err := st.appendRecords(recs); err != nil {
+	// One request's state change and its stored response are one log record,
+	// so a crash can never replay one without the other.
+	batch := logRecordOf("batch", recs)
+	if err := st.appendRecords([]logRecord{batch}); err != nil {
 		st.mu.Unlock()
 		log.Printf("persist error: %v", err)
 		writeError(w, 500, "internal", "failed to persist state")
 		return
 	}
+	st.idempotency[ckey] = idemRec
 	st.mu.Unlock()
 	writeRaw(w, status, respBody)
 }
@@ -181,10 +205,9 @@ func (st *State) handleTokens(w http.ResponseWriter, r *http.Request) {
 	if notAllowed(w, c, "ops") {
 		return
 	}
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	role, teamID, token, day, err := validateTokenBody(m)
@@ -209,10 +232,13 @@ func (st *State) handleTokens(w http.ResponseWriter, r *http.Request) {
 			return 409, errorJSON("token_taken", "token is or was held by a caller"), nil
 		}
 		kind := "team"
+		tid := ""
 		if role != nil {
 			kind = *role
+		} else {
+			tid = *teamID
 		}
-		rec := st.applyToken(kind, derefOr(teamID, ""), token, day)
+		rec := st.applyToken(kind, tid, token, day)
 		var resp []byte
 		if role != nil {
 			resp, _ = json.Marshal(tokenEnvelope{tokenResponse{Role: *role, Day: day}})
@@ -221,13 +247,6 @@ func (st *State) handleTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		return 200, resp, []logRecord{*rec}
 	})
-}
-
-func derefOr(p *string, d string) string {
-	if p == nil {
-		return d
-	}
-	return *p
 }
 
 func (st *State) handleReleases(w http.ResponseWriter, r *http.Request) {
@@ -239,10 +258,9 @@ func (st *State) handleReleases(w http.ResponseWriter, r *http.Request) {
 	if notAllowed(w, c, "feed") {
 		return
 	}
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	pkg, ver, day, err := validateReleaseBody(m)
@@ -276,10 +294,9 @@ func (st *State) handleAdvisories(w http.ResponseWriter, r *http.Request) {
 	if notAllowed(w, c, "feed") {
 		return
 	}
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	adv, err := validateAdvisoryBody(m)
@@ -314,19 +331,17 @@ func (st *State) handleExploited(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	advID := r.PathValue("id")
-
 	st.mu.Lock()
-	adv, ok := st.advisories[advID]
+	_, ok := st.advisories[advID]
 	st.mu.Unlock()
 	if !ok {
 		writeError(w, 404, "not_found", "unknown advisory")
 		return
 	}
 
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	day, err := validateExploitedBody(m)
@@ -342,6 +357,10 @@ func (st *State) handleExploited(w http.ResponseWriter, r *http.Request) {
 	canon := canonicalize(body)
 
 	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		adv := st.advisories[advID]
+		if adv == nil {
+			return 404, errorJSON("not_found", "unknown advisory"), nil
+		}
 		if adv.ExploitedDay != nil {
 			return 409, errorJSON("already_exploited", "advisory already flagged exploited"), nil
 		}
@@ -383,7 +402,6 @@ func (st *State) handleScans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	depID := r.PathValue("id")
-
 	st.mu.Lock()
 	_, ok := st.deployments[depID]
 	st.mu.Unlock()
@@ -392,10 +410,9 @@ func (st *State) handleScans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	day, packages, err := validateScanBody(m)
@@ -411,13 +428,17 @@ func (st *State) handleScans(w http.ResponseWriter, r *http.Request) {
 	canon := canonicalize(body)
 
 	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		dep := st.deployments[depID]
+		if dep == nil {
+			return 404, errorJSON("not_found", "unknown deployment"), nil
+		}
 		for _, p := range packages {
 			if _, ok := st.releases[p.Package][p.Version]; !ok {
 				return 409, errorJSON("unknown_release", "package and version not released"), nil
 			}
 		}
 		rec := st.applyScan(depID, day, packages)
-		resp, _ := json.Marshal(deploymentEnvelope{st.deployments[depID]})
+		resp, _ := json.Marshal(deploymentEnvelope{dep})
 		return 200, resp, []logRecord{*rec}
 	})
 }
@@ -459,7 +480,6 @@ func (st *State) handleChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	depID := r.PathValue("id")
-
 	st.mu.Lock()
 	_, ok := st.deployments[depID]
 	st.mu.Unlock()
@@ -468,10 +488,9 @@ func (st *State) handleChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	day, crit, windows, err := validateChangeBody(m)
@@ -487,8 +506,12 @@ func (st *State) handleChanges(w http.ResponseWriter, r *http.Request) {
 	canon := canonicalize(body)
 
 	st.runIdempotent(w, c, r.URL.Path, key, canon, day, func() (int, []byte, []logRecord) {
+		dep := st.deployments[depID]
+		if dep == nil {
+			return 404, errorJSON("not_found", "unknown deployment"), nil
+		}
 		rec := st.applyChange(depID, day, crit, windows)
-		resp, _ := json.Marshal(deploymentEnvelope{st.deployments[depID]})
+		resp, _ := json.Marshal(deploymentEnvelope{dep})
 		return 200, resp, []logRecord{*rec}
 	})
 }
@@ -502,10 +525,9 @@ func (st *State) handlePlans(w http.ResponseWriter, r *http.Request) {
 	if notAllowed(w, c, "ops") {
 		return
 	}
-	body, _ := io.ReadAll(r.Body)
-	m, err := objectFields(json.RawMessage(body))
-	if err != nil {
-		writeError(w, 422, "validation_failed", err.Error())
+	body, m, he := readObjectBody(r)
+	if he != nil {
+		writeError(w, he.status, he.code, he.message)
 		return
 	}
 	day, slots, err := validatePlanBody(m)
@@ -544,13 +566,14 @@ func (st *State) handleExposures(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 100
 	if vs, ok := q["limit"]; ok {
-		n, err := strconv.Atoi(vs[0])
-		if err != nil || n < 1 || n > 500 {
+		n, ok := parseStrictInt(vs[0])
+		if !ok || n < 1 || n > 500 {
 			writeError(w, 422, "validation_failed", "limit must be an integer from 1 to 500")
 			return
 		}
-		limit = n
+		limit = int(n)
 	}
+	var hasAfter bool
 	var afterDep, afterAdv string
 	if vs, ok := q["after"]; ok {
 		parts := strings.Split(vs[0], "/")
@@ -558,6 +581,7 @@ func (st *State) handleExposures(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 422, "validation_failed", "after must be two ids joined by /")
 			return
 		}
+		hasAfter = true
 		afterDep, afterAdv = parts[0], parts[1]
 	}
 	var depFilter string
@@ -570,50 +594,50 @@ func (st *State) handleExposures(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
 	if hasDepFilter {
 		dep, ok := st.deployments[depFilter]
-		if !ok {
-			st.mu.Unlock()
-			writeError(w, 404, "not_found", "unknown deployment")
-			return
-		}
-		if c.kind == "team" && dep.TeamID != c.teamID {
+		if !ok || (c.kind == "team" && dep.TeamID != c.teamID) {
 			st.mu.Unlock()
 			writeError(w, 404, "not_found", "unknown deployment")
 			return
 		}
 	}
 
-	items := make([]*Exposure, 0, len(st.exposures))
-	for _, ex := range st.exposures {
-		items = append(items, ex)
+	entries := st.sortedExposureEntries()
+	start := 0
+	if hasAfter {
+		start = sort.Search(len(entries), func(i int) bool {
+			e := entries[i].ex
+			if e.DeploymentID != afterDep {
+				return e.DeploymentID > afterDep
+			}
+			return e.AdvisoryID > afterAdv
+		})
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].DeploymentID != items[j].DeploymentID {
-			return items[i].DeploymentID < items[j].DeploymentID
+	end := len(entries)
+	if hasDepFilter {
+		lo := sort.Search(len(entries), func(i int) bool {
+			return entries[i].ex.DeploymentID >= depFilter
+		})
+		hi := sort.Search(len(entries), func(i int) bool {
+			return entries[i].ex.DeploymentID > depFilter
+		})
+		if start < lo {
+			start = lo
 		}
-		return items[i].AdvisoryID < items[j].AdvisoryID
-	})
+		end = hi
+	}
 
 	out := make([]exposureResponse, 0)
 	hasMore := false
-	for _, ex := range items {
-		if c.kind == "team" {
-			if dep := st.deployments[ex.DeploymentID]; dep.TeamID != c.teamID {
-				continue
-			}
-		}
-		if hasDepFilter && ex.DeploymentID != depFilter {
+	for i := start; i < end; i++ {
+		e := entries[i]
+		if c.kind == "team" && e.teamID != c.teamID {
 			continue
-		}
-		if afterDep != "" {
-			if ex.DeploymentID < afterDep || (ex.DeploymentID == afterDep && ex.AdvisoryID <= afterAdv) {
-				continue
-			}
 		}
 		if len(out) == limit {
 			hasMore = true
 			break
 		}
-		out = append(out, st.exposureToResponse(ex))
+		out = append(out, st.exposureToResponse(e.ex))
 	}
 	resp, _ := json.Marshal(exposuresEnvelope{out, hasMore})
 	st.mu.Unlock()
@@ -646,22 +670,25 @@ func (st *State) handleSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.mu.Lock()
-	day := st.highestDay
-	open, overdue, exploitedOpen := 0, 0, 0
-	var risk int64
-	for _, ex := range st.exposures {
-		dep := st.deployments[ex.DeploymentID]
-		adv := st.advisories[ex.AdvisoryID]
-		open++
-		if day > ex.FixBy {
-			overdue++
+	if st.summaryCacheDirty {
+		day := st.highestDay
+		open, overdue, exploitedOpen := 0, 0, 0
+		var risk int64
+		for _, e := range st.sortedExposureEntries() {
+			ex, dep, adv := e.ex, e.dep, e.adv
+			open++
+			if day > ex.FixBy {
+				overdue++
+			}
+			if adv.ExploitedDay != nil {
+				exploitedOpen++
+			}
+			risk += st.exposureWeight(ex, dep, adv, day)
 		}
-		if adv.ExploitedDay != nil {
-			exploitedOpen++
-		}
-		risk += st.exposureWeight(ex, dep, adv, day)
+		st.summaryCache = summaryEnvelope{day, open, overdue, exploitedOpen, risk}
+		st.summaryCacheDirty = false
 	}
-	resp, _ := json.Marshal(summaryEnvelope{day, open, overdue, exploitedOpen, risk})
+	resp, _ := json.Marshal(st.summaryCache)
 	st.mu.Unlock()
 	writeRaw(w, 200, resp)
 }

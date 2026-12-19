@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"unicode/utf8"
 )
 
 // objectFields parses a JSON object into raw fields, rejecting non-objects.
@@ -59,9 +60,9 @@ func parseInteger(raw json.RawMessage) (int64, error) {
 	if len(s) == 0 {
 		return 0, errors.New("expected an integer")
 	}
-	for i, b := range s {
+	for _, b := range s {
 		if b < '0' || b > '9' {
-			return 0, fmt.Errorf("expected an integer, got %q", string(s[i]))
+			return 0, fmt.Errorf("expected an integer, got %q", string(s))
 		}
 	}
 	v, err := strconv.ParseInt(string(s), 10, 64)
@@ -69,6 +70,22 @@ func parseInteger(raw json.RawMessage) (int64, error) {
 		return 0, errors.New("integer out of range")
 	}
 	return v, nil
+}
+
+func parseStrictInt(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for _, b := range []byte(s) {
+		if b < '0' || b > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func requireString(m map[string]json.RawMessage, key string) (string, error) {
@@ -438,4 +455,146 @@ func validatePlanBody(m map[string]json.RawMessage) (int, int, error) {
 		return 0, 0, errors.New("slots must be between 0 and 1000")
 	}
 	return day, slots, nil
+}
+
+func validateIdempotencyKey(key string) error {
+	if key == "" || utf8.RuneCountInString(key) > 200 {
+		return errors.New("missing or invalid Idempotency-Key header")
+	}
+	return nil
+}
+
+// validateResetBody validates the §4 reset document.
+func validateResetBody(m map[string]json.RawMessage) ([]teamSnapshot, []*Deployment, string, string, string, error) {
+	if err := checkFields(m, "teams", "deployments", "feed_token", "scanner_token", "ops_token"); err != nil {
+		return nil, nil, "", "", "", err
+	}
+	teamsRaw, ok := m["teams"]
+	if !ok {
+		return nil, nil, "", "", "", errors.New("missing field \"teams\"")
+	}
+	teamArr, err := parseArray(teamsRaw)
+	if err != nil {
+		return nil, nil, "", "", "", err
+	}
+	teams := make([]teamSnapshot, 0, len(teamArr))
+	teamIDs := map[string]bool{}
+	tokens := map[string]bool{}
+	for _, traw := range teamArr {
+		tm, err := objectFields(traw)
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if err := checkFields(tm, "team_id", "token"); err != nil {
+			return nil, nil, "", "", "", err
+		}
+		id, err := requireString(tm, "team_id")
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if !idRe.MatchString(id) {
+			return nil, nil, "", "", "", fmt.Errorf("invalid team_id %q", id)
+		}
+		if teamIDs[id] {
+			return nil, nil, "", "", "", fmt.Errorf("duplicate team_id %q", id)
+		}
+		tok, err := requireString(tm, "token")
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if tok == "" {
+			return nil, nil, "", "", "", errors.New("token must be non-empty")
+		}
+		if tokens[tok] {
+			return nil, nil, "", "", "", errors.New("duplicate token")
+		}
+		teamIDs[id] = true
+		tokens[tok] = true
+		teams = append(teams, teamSnapshot{id, tok})
+	}
+
+	feed, err := requireString(m, "feed_token")
+	if err != nil {
+		return nil, nil, "", "", "", err
+	}
+	scanner, err := requireString(m, "scanner_token")
+	if err != nil {
+		return nil, nil, "", "", "", err
+	}
+	ops, err := requireString(m, "ops_token")
+	if err != nil {
+		return nil, nil, "", "", "", err
+	}
+	for _, tok := range []string{feed, scanner, ops} {
+		if tok == "" {
+			return nil, nil, "", "", "", errors.New("token must be non-empty")
+		}
+		if tokens[tok] {
+			return nil, nil, "", "", "", errors.New("duplicate token")
+		}
+		tokens[tok] = true
+	}
+
+	depsRaw, ok := m["deployments"]
+	if !ok {
+		return nil, nil, "", "", "", errors.New("missing field \"deployments\"")
+	}
+	depArr, err := parseArray(depsRaw)
+	if err != nil {
+		return nil, nil, "", "", "", err
+	}
+	deployments := make([]*Deployment, 0, len(depArr))
+	depIDs := map[string]bool{}
+	for _, draw := range depArr {
+		dm, err := objectFields(draw)
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if err := checkFields(dm, "deployment_id", "team_id", "criticality", "windows"); err != nil {
+			return nil, nil, "", "", "", err
+		}
+		id, err := requireString(dm, "deployment_id")
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if !idRe.MatchString(id) {
+			return nil, nil, "", "", "", fmt.Errorf("invalid deployment_id %q", id)
+		}
+		if depIDs[id] {
+			return nil, nil, "", "", "", fmt.Errorf("duplicate deployment_id %q", id)
+		}
+		tid, err := requireString(dm, "team_id")
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if !teamIDs[tid] {
+			return nil, nil, "", "", "", fmt.Errorf("deployment team_id %q not listed", tid)
+		}
+		crit, err := requireInt(dm, "criticality")
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		if crit < 1 || crit > 5 {
+			return nil, nil, "", "", "", errors.New("criticality must be between 1 and 5")
+		}
+		windowsRaw, ok := dm["windows"]
+		if !ok {
+			return nil, nil, "", "", "", errors.New("missing field \"windows\"")
+		}
+		windows, err := parseWindows(windowsRaw)
+		if err != nil {
+			return nil, nil, "", "", "", err
+		}
+		depIDs[id] = true
+		deployments = append(deployments, &Deployment{
+			DeploymentID: id,
+			TeamID:       tid,
+			Criticality:  crit,
+			Windows:      windows,
+			Packages:     []PackageVersion{},
+			LastScanDay:  nil,
+		})
+	}
+
+	return teams, deployments, feed, scanner, ops, nil
 }

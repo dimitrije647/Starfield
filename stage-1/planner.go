@@ -14,73 +14,114 @@ func (st *State) exposureWeight(ex *Exposure, dep *Deployment, adv *Advisory, da
 	return w
 }
 
-// oldestClosingVersion returns the oldest released version of pkg that is newer
-// than cur and lies outside every range of adv. ok is false when none exists.
-func (st *State) oldestClosingVersion(pkg, cur string, adv *Advisory) (string, bool) {
-	vers := st.releases[pkg]
-	best := ""
-	for v := range vers {
-		if compareVersions(v, cur) <= 0 {
-			continue
-		}
-		if adv.containsVersion(v) {
-			continue
-		}
-		if best == "" || compareVersions(v, best) < 0 {
-			best = v
-		}
-	}
-	return best, best != ""
+type releaseEntry struct {
+	s string
+	v version
 }
 
 // computePlan implements the §14 starting policy: rank closable exposures by
 // weight (descending), then deployment_id, then advisory_id, and fill slots,
 // at most one upgrade per deployment and package.
+//
+// Only the best-ranked exposure for each (deployment, package) can ever be
+// selected, since later ones for the same pair are skipped by the policy. We
+// reduce to those candidates first to keep planning fast at full volume.
 func (st *State) computePlan(day, slots int) []Upgrade {
-	type candidate struct {
-		ex  *Exposure
-		w   int64
-		tgt string
+	upgrades := make([]Upgrade, 0)
+	if slots <= 0 {
+		return upgrades
 	}
-	cands := make([]candidate, 0)
-	for _, ex := range st.exposures {
-		dep := st.deployments[ex.DeploymentID]
-		adv := st.advisories[ex.AdvisoryID]
-		if !windowIncludes(dep.Windows, day) {
+
+	releaseLists := make(map[string][]releaseEntry, len(st.releases))
+	for pkg, vers := range st.releases {
+		list := make([]releaseEntry, 0, len(vers))
+		for s := range vers {
+			list = append(list, releaseEntry{s: s, v: parseVersion(s)})
+		}
+		sort.Slice(list, func(i, j int) bool {
+			return compareParsed(list[i].v, list[j].v) < 0
+		})
+		releaseLists[pkg] = list
+	}
+
+	safeLists := map[*Advisory][]releaseEntry{}
+	safeVersions := func(adv *Advisory) []releaseEntry {
+		if list, ok := safeLists[adv]; ok {
+			return list
+		}
+		rels := releaseLists[adv.Package]
+		ranges := parseAdvisoryRanges(adv)
+		list := make([]releaseEntry, 0, len(rels))
+		for _, re := range rels {
+			if !inParsedRanges(ranges, re.v) {
+				list = append(list, re)
+			}
+		}
+		safeLists[adv] = list
+		return list
+	}
+
+	type candidate struct {
+		depID string
+		advID string
+		pkg   string
+		tgt   string
+		w     int64
+	}
+	type groupKey struct {
+		depID string
+		pkg   string
+	}
+	best := make(map[groupKey]candidate)
+
+	for _, e := range st.sortedExposureEntries() {
+		ex, dep, adv := e.ex, e.dep, e.adv
+		if dep == nil || adv == nil || !windowIncludes(dep.Windows, day) {
 			continue
 		}
-		tgt, ok := st.oldestClosingVersion(ex.Package, ex.Version, adv)
-		if !ok {
+		safe := safeVersions(adv)
+		idx := sort.Search(len(safe), func(i int) bool {
+			return compareParsed(safe[i].v, e.ver) > 0
+		})
+		if idx == len(safe) {
 			continue
 		}
-		cands = append(cands, candidate{ex, st.exposureWeight(ex, dep, adv, day), tgt})
+		cand := candidate{
+			depID: ex.DeploymentID,
+			advID: ex.AdvisoryID,
+			pkg:   ex.Package,
+			tgt:   safe[idx].s,
+			w:     st.exposureWeight(ex, dep, adv, day),
+		}
+		key := groupKey{cand.depID, cand.pkg}
+		if prev, ok := best[key]; !ok || cand.w > prev.w || (cand.w == prev.w && cand.advID < prev.advID) {
+			best[key] = cand
+		}
+	}
+
+	cands := make([]candidate, 0, len(best))
+	for _, c := range best {
+		cands = append(cands, c)
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].w != cands[j].w {
 			return cands[i].w > cands[j].w
 		}
-		if cands[i].ex.DeploymentID != cands[j].ex.DeploymentID {
-			return cands[i].ex.DeploymentID < cands[j].ex.DeploymentID
+		if cands[i].depID != cands[j].depID {
+			return cands[i].depID < cands[j].depID
 		}
-		return cands[i].ex.AdvisoryID < cands[j].ex.AdvisoryID
+		return cands[i].advID < cands[j].advID
 	})
 
-	upgrades := make([]Upgrade, 0)
-	used := map[string]bool{}
 	for _, c := range cands {
 		if len(upgrades) >= slots {
 			break
 		}
-		ukey := c.ex.DeploymentID + "\x00" + c.ex.Package
-		if used[ukey] {
-			continue
-		}
 		upgrades = append(upgrades, Upgrade{
-			DeploymentID: c.ex.DeploymentID,
-			Package:      c.ex.Package,
+			DeploymentID: c.depID,
+			Package:      c.pkg,
 			Version:      c.tgt,
 		})
-		used[ukey] = true
 	}
 	return upgrades
 }

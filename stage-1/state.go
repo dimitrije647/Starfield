@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,6 +16,14 @@ import (
 
 const logFileName = "log.jsonl"
 
+type exposureCacheEntry struct {
+	ex     *Exposure
+	teamID string
+	dep    *Deployment
+	adv    *Advisory
+	ver    version
+}
+
 // State holds all mutable service state, guarded by mu. It is rebuilt from an
 // append-only JSON-lines log on startup.
 type State struct {
@@ -21,6 +31,7 @@ type State struct {
 
 	dataDir string
 	logFile *os.File
+	logSize int64
 
 	teams        map[string]string // team_id -> current token
 	feedToken    string
@@ -37,110 +48,118 @@ type State struct {
 	idempotency map[string]*idempotencyRecord // caller \x00 key
 
 	highestDay int
+
+	exposureCache      []exposureCacheEntry
+	exposureCacheDirty bool
+	summaryCache       summaryEnvelope
+	summaryCacheDirty  bool
+}
+
+func newEmptyState(dataDir string) *State {
+	return &State{
+		dataDir:            dataDir,
+		teams:              map[string]string{},
+		tokensHeld:         map[string]bool{},
+		deployments:        map[string]*Deployment{},
+		releases:           map[string]map[string]int{},
+		advisories:         map[string]*Advisory{},
+		exposures:          map[string]*Exposure{},
+		plans:              map[int]*Plan{},
+		idempotency:        map[string]*idempotencyRecord{},
+		exposureCacheDirty: true,
+		summaryCacheDirty:  true,
+	}
 }
 
 func NewState(dataDir string) (*State, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
-	st := &State{
-		dataDir:     dataDir,
-		teams:       map[string]string{},
-		tokensHeld:  map[string]bool{},
-		deployments: map[string]*Deployment{},
-		releases:    map[string]map[string]int{},
-		advisories:  map[string]*Advisory{},
-		exposures:   map[string]*Exposure{},
-		plans:       map[int]*Plan{},
-		idempotency: map[string]*idempotencyRecord{},
+	st := newEmptyState(dataDir)
+	if err := st.replay(); err != nil {
+		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dataDir, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	st.logFile = f
-	if err := st.replay(); err != nil {
-		f.Close()
-		return nil, err
+	if fi, err := f.Stat(); err == nil {
+		st.logSize = fi.Size()
 	}
 	return st, nil
 }
 
+// Close closes the log file (used by tests; the server never closes it).
+func (st *State) Close() error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.logFile != nil {
+		err := st.logFile.Close()
+		st.logFile = nil
+		return err
+	}
+	return nil
+}
+
+// replay rebuilds state from the append-only log. A partial trailing line
+// (from a crash during a write that had not been answered) is discarded and
+// truncated so the next start is clean.
 func (st *State) replay() error {
-	f, err := os.Open(filepath.Join(st.dataDir, logFileName))
+	path := filepath.Join(st.dataDir, logFileName)
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<24)
-	var goodOffset int64
-	var truncated bool
-	for sc.Scan() {
-		line := sc.Bytes()
-		lineLen := int64(len(line)) + 1
-		if len(bytes.TrimSpace(line)) == 0 {
-			goodOffset += lineLen
-			continue
+	r := bufio.NewReaderSize(f, 1<<16)
+	var offset, validEnd int64
+	truncate := false
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if len(line) > 0 {
+			complete := line[len(line)-1] == '\n'
+			if !complete && rerr == io.EOF {
+				// Partial trailing line: never acknowledged. Discard it.
+				truncate = true
+				break
+			}
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				var rec logRecord
+				if jerr := json.Unmarshal(trimmed, &rec); jerr != nil {
+					f.Close()
+					return fmt.Errorf("replay: bad log line at offset %d: %v", offset, jerr)
+				}
+				if aerr := st.applyLogRecord(rec); aerr != nil {
+					f.Close()
+					return fmt.Errorf("replay: offset %d: %v", offset, aerr)
+				}
+			}
+			offset += int64(len(line))
+			validEnd = offset
 		}
-		var rec logRecord
-		if err := json.Unmarshal(line, &rec); err != nil {
-			truncated = true
+		if rerr == io.EOF {
 			break
 		}
-		if err := st.applyLogRecord(rec); err != nil {
-			return err
-		}
-		goodOffset += lineLen
-	}
-	if err := sc.Err(); err != nil && !truncated {
-		// A trailing line too long for the scanner buffer is treated like a
-		// partial write and discarded below.
-		truncated = true
-	}
-	if truncated {
-		// A crash mid-append can leave a partial trailing record. Only complete
-		// records (which were fsynced before answering) are replayed.
-		f.Close()
-		wf, err := os.OpenFile(filepath.Join(st.dataDir, logFileName), os.O_WRONLY, 0o644)
-		if err != nil {
-			return err
-		}
-		if err := wf.Truncate(goodOffset); err != nil {
-			wf.Close()
-			return err
-		}
-		if err := wf.Sync(); err != nil {
-			wf.Close()
-			return err
-		}
-		return wf.Close()
-	}
-	// Ensure the log ends with a newline even if a prior crash stopped right
-	// after a complete JSON line.
-	if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
-		var last [1]byte
-		if _, err := f.ReadAt(last[:], fi.Size()-1); err == nil && last[0] != '\n' {
+		if rerr != nil {
 			f.Close()
-			wf, err := os.OpenFile(filepath.Join(st.dataDir, logFileName), os.O_WRONLY|os.O_APPEND, 0o644)
-			if err != nil {
-				return err
-			}
-			if _, err := wf.Write([]byte{'\n'}); err != nil {
-				wf.Close()
-				return err
-			}
-			if err := wf.Sync(); err != nil {
-				wf.Close()
-				return err
-			}
-			return wf.Close()
+			return rerr
 		}
 	}
+	f.Close()
+	if truncate {
+		if err := os.Truncate(path, validEnd); err != nil {
+			return err
+		}
+		if tf, err := os.OpenFile(path, os.O_WRONLY, 0o644); err == nil {
+			_ = tf.Sync()
+			_ = tf.Close()
+		}
+	}
+	st.logSize = validEnd
 	return nil
 }
 
@@ -200,27 +219,53 @@ func (st *State) applyLogRecord(rec logRecord) error {
 			return err
 		}
 		st.idempotency[r.Caller+"\x00"+r.Key] = &r
+	case "batch":
+		var recs []logRecord
+		if err := json.Unmarshal(rec.Data, &recs); err != nil {
+			return err
+		}
+		for _, sub := range recs {
+			if err := st.applyLogRecord(sub); err != nil {
+				return err
+			}
+		}
 	default:
-		return fmt.Errorf("replay: unknown log record type %q", rec.Type)
+		return fmt.Errorf("unknown log record type %q", rec.Type)
 	}
 	return nil
 }
 
-// appendRecords writes all records to the log and fsyncs once.
+// appendRecords writes all records in one write and fsyncs before returning.
+// On any failure it restores the previous log size so no partial line remains.
 func (st *State) appendRecords(recs []logRecord) error {
+	var buf bytes.Buffer
 	for _, r := range recs {
 		line, err := json.Marshal(r)
 		if err != nil {
 			return err
 		}
-		if _, err := st.logFile.Write(line); err != nil {
-			return err
-		}
-		if _, err := st.logFile.Write([]byte{'\n'}); err != nil {
-			return err
-		}
+		buf.Write(line)
+		buf.WriteByte('\n')
 	}
-	return st.logFile.Sync()
+	if buf.Len() == 0 {
+		return nil
+	}
+	oldSize := st.logSize
+	data := buf.Bytes()
+	n, err := st.logFile.Write(data)
+	if err != nil || n != len(data) {
+		_ = st.logFile.Truncate(oldSize)
+		_ = st.logFile.Sync()
+		if err == nil {
+			err = errors.New("short write to log")
+		}
+		return err
+	}
+	if err := st.logFile.Sync(); err != nil {
+		return err
+	}
+	st.logSize = oldSize + int64(len(data))
+	return nil
 }
 
 func logRecordOf(typeName string, data interface{}) logRecord {
@@ -237,6 +282,7 @@ func (st *State) applyRelease(pkg, ver string, day int) *logRecord {
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("release", releaseSnapshot{pkg, ver, day})
 	return &rec
 }
@@ -247,13 +293,16 @@ func (st *State) applyAdvisory(adv *Advisory) *logRecord {
 		for _, p := range dep.Packages {
 			if p.Package == adv.Package && adv.containsVersion(p.Version) {
 				key := depID + "\x00" + adv.AdvisoryID
-				st.exposures[key] = &Exposure{
-					DeploymentID: depID,
-					AdvisoryID:   adv.AdvisoryID,
-					Package:      adv.Package,
-					Version:      p.Version,
-					OpenedDay:    adv.PublishedDay,
-					FixBy:        fixBy(adv.Severity, adv.PublishedDay),
+				if _, exists := st.exposures[key]; !exists {
+					st.exposures[key] = &Exposure{
+						DeploymentID: depID,
+						AdvisoryID:   adv.AdvisoryID,
+						Package:      adv.Package,
+						Version:      p.Version,
+						OpenedDay:    adv.PublishedDay,
+						FixBy:        fixBy(adv.Severity, adv.PublishedDay),
+					}
+					st.exposureCacheDirty = true
 				}
 				break
 			}
@@ -262,6 +311,7 @@ func (st *State) applyAdvisory(adv *Advisory) *logRecord {
 	if adv.PublishedDay > st.highestDay {
 		st.highestDay = adv.PublishedDay
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("advisory", adv)
 	return &rec
 }
@@ -273,19 +323,27 @@ func (st *State) applyExploited(advisoryID string, day int) *logRecord {
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("exploited", exploitedSnapshot{advisoryID, day})
 	return &rec
 }
 
 func (st *State) applyScan(deploymentID string, day int, packages []PackageVersion) *logRecord {
 	dep := st.deployments[deploymentID]
-	dep.Packages = packages
+	if packages == nil {
+		packages = []PackageVersion{}
+	}
+	dep.Packages = append([]PackageVersion(nil), packages...)
+	if dep.Packages == nil {
+		dep.Packages = []PackageVersion{}
+	}
 	d := day
 	dep.LastScanDay = &d
 	st.recomputeDeploymentExposures(deploymentID, day)
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("scan", scanSnapshot{deploymentID, day, packages})
 	return &rec
 }
@@ -296,11 +354,12 @@ func (st *State) applyChange(deploymentID string, day int, crit *int, windows []
 		dep.Criticality = *crit
 	}
 	if windows != nil {
-		dep.Windows = windows
+		dep.Windows = append([]int(nil), windows...)
 	}
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("change", changeSnapshot{deploymentID, day, crit, windows})
 	return &rec
 }
@@ -318,22 +377,28 @@ func (st *State) applyToken(kind, teamID, token string, day int) *logRecord {
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("token", tokenSnapshot{kind, teamID, token, day})
 	return &rec
 }
 
 func (st *State) applyPlan(day, slots int, upgrades []Upgrade) *logRecord {
+	if upgrades == nil {
+		upgrades = []Upgrade{}
+	}
 	st.plans[day] = &Plan{Day: day, Slots: slots, Upgrades: upgrades}
 	if day > st.highestDay {
 		st.highestDay = day
 	}
+	st.summaryCacheDirty = true
 	rec := logRecordOf("plan", planSnapshot{day, slots, upgrades})
 	return &rec
 }
 
 // recomputeDeploymentExposures re-evaluates every advisory against a
 // deployment's freshly reported packages, opening, updating or closing
-// exposures as needed.
+// exposures as needed. An already-open exposure keeps opened_day and fix_by
+// and only its version is updated; a reopened exposure is new.
 func (st *State) recomputeDeploymentExposures(depID string, day int) {
 	dep := st.deployments[depID]
 	pv := make(map[string]string, len(dep.Packages))
@@ -345,7 +410,10 @@ func (st *State) recomputeDeploymentExposures(depID string, day int) {
 		ver, runs := pv[adv.Package]
 		if runs && adv.containsVersion(ver) {
 			if ex, ok := st.exposures[key]; ok {
-				ex.Version = ver
+				if ex.Version != ver {
+					ex.Version = ver
+					st.exposureCacheDirty = true
+				}
 			} else {
 				st.exposures[key] = &Exposure{
 					DeploymentID: depID,
@@ -355,15 +423,16 @@ func (st *State) recomputeDeploymentExposures(depID string, day int) {
 					OpenedDay:    day,
 					FixBy:        fixBy(adv.Severity, day),
 				}
+				st.exposureCacheDirty = true
 			}
-		} else {
+		} else if _, ok := st.exposures[key]; ok {
 			delete(st.exposures, key)
+			st.exposureCacheDirty = true
 		}
 	}
 }
 
-// loadSnapshot replaces all state from a snapshot content (used by replay of a
-// snapshot record and by reset/import).
+// loadSnapshot replaces all state from snapshot content.
 func (st *State) loadSnapshot(s *snapshotContent) {
 	st.teams = make(map[string]string, len(s.Teams))
 	for _, t := range s.Teams {
@@ -378,6 +447,9 @@ func (st *State) loadSnapshot(s *snapshotContent) {
 	}
 	st.deployments = make(map[string]*Deployment, len(s.Deployments))
 	for _, d := range s.Deployments {
+		if d.Packages == nil {
+			d.Packages = []PackageVersion{}
+		}
 		st.deployments[d.DeploymentID] = d
 	}
 	st.releases = make(map[string]map[string]int)
@@ -397,6 +469,9 @@ func (st *State) loadSnapshot(s *snapshotContent) {
 	}
 	st.plans = make(map[int]*Plan, len(s.Plans))
 	for _, p := range s.Plans {
+		if p.Upgrades == nil {
+			p.Upgrades = []Upgrade{}
+		}
 		st.plans[p.Day] = p
 	}
 	st.idempotency = make(map[string]*idempotencyRecord, len(s.Idempotency))
@@ -404,6 +479,8 @@ func (st *State) loadSnapshot(s *snapshotContent) {
 		st.idempotency[r.Caller+"\x00"+r.Key] = r
 	}
 	st.highestDay = s.HighestDay
+	st.exposureCacheDirty = true
+	st.summaryCacheDirty = true
 }
 
 // replaceState atomically rewrites the log with a single snapshot record and
@@ -416,23 +493,28 @@ func (st *State) replaceState(s *snapshotContent) error {
 	}
 	line = append(line, '\n')
 
-	tmp := filepath.Join(st.dataDir, logFileName+".tmp")
+	path := filepath.Join(st.dataDir, logFileName)
+	tmp := path + ".tmp"
 	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
 	if _, err := tf.Write(line); err != nil {
 		tf.Close()
+		os.Remove(tmp)
 		return err
 	}
 	if err := tf.Sync(); err != nil {
 		tf.Close()
+		os.Remove(tmp)
 		return err
 	}
 	if err := tf.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, filepath.Join(st.dataDir, logFileName)); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if d, err := os.Open(st.dataDir); err == nil {
@@ -440,15 +522,51 @@ func (st *State) replaceState(s *snapshotContent) error {
 		_ = d.Close()
 	}
 
-	st.logFile.Close()
-	f, err := os.OpenFile(filepath.Join(st.dataDir, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if st.logFile != nil {
+		st.logFile.Close()
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		log.Printf("reopen log after replace failed: %v", err)
 		return err
 	}
 	st.logFile = f
+	st.logSize = int64(len(line))
 	st.loadSnapshot(s)
 	return nil
+}
+
+// sortedExposureEntries returns open exposures sorted by deployment_id then
+// advisory_id, cached until exposures change.
+func (st *State) sortedExposureEntries() []exposureCacheEntry {
+	if !st.exposureCacheDirty {
+		return st.exposureCache
+	}
+	entries := make([]exposureCacheEntry, 0, len(st.exposures))
+	for _, ex := range st.exposures {
+		team := ""
+		dep := st.deployments[ex.DeploymentID]
+		if dep != nil {
+			team = dep.TeamID
+		}
+		entries = append(entries, exposureCacheEntry{
+			ex:     ex,
+			teamID: team,
+			dep:    dep,
+			adv:    st.advisories[ex.AdvisoryID],
+			ver:    parseVersion(ex.Version),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i].ex, entries[j].ex
+		if a.DeploymentID != b.DeploymentID {
+			return a.DeploymentID < b.DeploymentID
+		}
+		return a.AdvisoryID < b.AdvisoryID
+	})
+	st.exposureCache = entries
+	st.exposureCacheDirty = false
+	return entries
 }
 
 // snapshot returns a deterministic snapshot of the current state.
