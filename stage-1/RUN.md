@@ -7,6 +7,14 @@ Go service, standard library only (no third-party modules).
     docker build -t exposure .
     docker run -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure
 
+If the local Docker builder lacks bridge networking, add `--network=host` to the
+`docker build` (and `docker run`) command. The service listens on `$PORT`
+(default `8080`) and stores its durable log in `$DATA_DIR` (default `/data`).
+
+Health check:
+
+    curl http://localhost:8080/health
+
 ## Run locally without Docker
 
     go build -o exposure .
@@ -22,8 +30,7 @@ Go service, standard library only (no third-party modules).
 
 ## Design notes (deviations from the default stack)
 
-None. This is the default stack: Go + net/http, hand-written validation in the
-spec's fixed check order, one mutex around state, SQLite-free (in-memory state
-replayed from an append-only JSON-lines log), an atomic log rewrite for
-`/_test/reset` and `/_test/import`, and a hand-written planner behind
-`planner.go`'s `computePlan` so a better policy can replace it later.
+None. Go + net/http, hand-written validation in the spec's fixed check order, one
+mutex around state, an in-memory state replayed from an append-only JSON-lines
+log fsync'd before every response, an atomic log rewrite for `/_test/reset` and
+`/_test/import`, and a hand-written planner behind `planner.go`'s `computePlan`.
