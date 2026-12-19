@@ -1,0 +1,53 @@
+# Kickoff package, unpacked from the ZIP that is tracked here
+/starfield-buildathon-2026/
+/starfield-buildathon-2026-main/
+
+# Separate result repositories and their worktrees; each has its own Git history
+/band-work/result/
+/band-work/*-result/
+
+# Band downloads and raw logs can hold account details
+room*.json
+usage.json
+connectivity-log.txt
+create-*.json
+settings.env
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+auth.json
+.credentials.json
+
+# Local AI tool state
+.claude/
+.opencode/
+.codex/
+.jam/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# VM and disk images
+*.vhdx
+*.vhd
+*.qcow2
+*.iso
+*.img
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
