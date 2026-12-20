@@ -376,7 +376,7 @@ git -C "$RESULT_HOST" log --format='%h %an <%ae>'
 git -C "$RESULT_HOST" tag -l 'stage-*-frozen'
 ```
 
-## 8. Abort and fresh-run policy (confirmed 2026-12-20)
+## 8. Abort and fresh-run policy (confirmed 2026-12-20; `#49`)
 
 The participant guide treats reruns until a passing result as an autonomy failure.
 Do not restart a run for a poor result, slow progress, or a failed stage. A fresh run
@@ -385,13 +385,19 @@ the run, and only after the defect is corrected; it requires a fresh room, resul
 repository and empty agent memory. Cutoff: abort only if stage 1 is not frozen by
 05:30 CET, permit at most one fresh dispatch by 06:00 CET, and never abort once
 stage 1 is frozen. Mark the abandoned run as practice and never submit it. These
-timing defaults from `#36` were confirmed in PR review on 2026-12-20.
+timing defaults from `#36` were confirmed in PR review on 2026-12-20. Decision for
+`#49`: the human operator running the submission decides whether to invoke the
+abort/fresh-run policy and whether a defect qualifies, before dispatch or at the
+05:30 CET cutoff; at most one fresh dispatch by 06:00 CET is allowed.
 
 For quota exhaustion, agent inactivity, infrastructure failure, repeated stage
 failure, or insufficient remaining time: do not intervene in the active room. Record
 the observable blocker, let the run reach its documented outcome/cut, and do not
 reroll for luck. The fresh-run policy may be used only for a corrected, fixable
-factory or infrastructure defect and only within the cutoff above.
+factory or infrastructure defect and only within the cutoff above. No human
+intervention or message may steer active seats; the only permitted operator actions
+while the room is active are read-only observation (§6, §7) and the documented
+stop/cut procedure (§9).
 
 ## 9. Cut procedure
 
