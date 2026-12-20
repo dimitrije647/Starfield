@@ -9,6 +9,11 @@ Usage: watch_run.sh <result-repo> <checks-dir> [--idle-min 30] [--interval 120] 
 EOF
 }
 
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
 if [ "$#" -lt 2 ]; then
   usage
   exit 2
@@ -55,7 +60,6 @@ fi
 BOX_NAME=${BOX_NAME:-dark-factory}
 IDLE_SECONDS=$((IDLE_MIN * 60))
 STARTED=$(date +%s)
-LAST_ACTIVITY=$STARTED
 LAST_SIGNATURE=
 ALERTED=0
 
@@ -72,6 +76,28 @@ check_signature() {
   find "$CHECKS" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort | tr '\n' ','
 }
 
+seed_last_activity() {
+  local now=$1 best=0 commit stamp checkdir checkstamp t
+  commit=$(newest_commit)
+  if [ -n "$commit" ]; then
+    IFS=$'\t' read -r _ _ stamp <<< "$commit"
+    case "$stamp" in
+      ''|*[!0-9]*) ;;
+      *) if [ "$stamp" -gt "$best" ]; then best=$stamp; fi ;;
+    esac
+  fi
+  checkdir=$(newest_check_dir)
+  if [ -n "$checkdir" ]; then
+    checkstamp=${checkdir#*$'\t'}
+    t=$(awk -v t="$checkstamp" 'BEGIN {printf "%d", t}')
+    if [ "$t" -gt "$best" ]; then best=$t; fi
+  fi
+  if [ "$best" -eq 0 ] || [ "$best" -gt "$now" ]; then best=$now; fi
+  printf '%s\n' "$best"
+}
+
+LAST_ACTIVITY=$(seed_last_activity "$STARTED")
+
 report_summary() {
   local report
   report=$(find "$CHECKS" -mindepth 2 -maxdepth 2 -type f -name report.json -printf '%T@\t%p\n' 2>/dev/null \
@@ -83,7 +109,9 @@ report_summary() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -I -c 'import json,sys; p=sys.argv[1];
 try:
- d=json.load(open(p,encoding="utf-8")); print("Latest check: {} | claimed stage: {} | state: {}".format(p, d.get("claimed_stage", "unknown"), d.get("state", "unknown")))
+ d=json.load(open(p,encoding="utf-8"))
+ if not isinstance(d, dict): raise ValueError("report is not a JSON object")
+ print("Latest check: {} | claimed stage: {} | state: {}".format(p, d.get("claimed_stage", "unknown"), d.get("state", "unknown")))
 except (OSError, ValueError) as e: print("Latest check: {} | incomplete or invalid report ({})".format(p, e))' "$report" 2>/dev/null || echo "Latest check: $report | report could not be read"
   else
     echo "Latest check: $report | python3 unavailable; report details not parsed"
@@ -98,14 +126,14 @@ show_snapshot() {
     IFS=$'\t' read -r hash author stamp <<< "$commit"
     age=$(((now - stamp) / 60))
     printf 'Newest commit: %.12s by %s (%s min ago)\n' "$hash" "$author" "$age"
-    counts=$(git -C "$REPO" log --format='%an' 2>/dev/null | sort | uniq -c | awk '{$1=$1; print}' | paste -sd ', ' -)
+    counts=$(git -C "$REPO" log --format='%an' 2>/dev/null | sort | uniq -c | awk '{$1=$1; print}' | awk 'NR>1{printf ", "}{printf "%s",$0}')
     printf 'Commits per author: %s\n' "${counts:-none}"
   else
     echo 'Newest commit: none (empty repository)'
     echo 'Commits per author: none'
   fi
 
-  stages=$(find "$REPO" -mindepth 1 -maxdepth 1 -type d -name 'stage-*' -printf '%f\n' 2>/dev/null | sort -V | paste -sd ', ' -)
+  stages=$(find "$REPO" -mindepth 1 -maxdepth 1 -type d -name 'stage-*' -printf '%f\n' 2>/dev/null | sort -V | awk 'NR>1{printf ", "}{printf "%s",$0}')
   printf 'Stage folders: %s\n' "${stages:-none}"
   refs=$(git -C "$REPO" for-each-ref --format='%(refname:short)' refs/tags 2>/dev/null \
     | awk '/^stage-[0-9]+-frozen$/ {printf "%s%s", sep, $0; sep=", "}')
@@ -142,7 +170,7 @@ send_alert() {
     | sort -k1,1nr | head -n 1 | cut -f2-)
   stage=unknown
   if [ -n "$report" ] && command -v python3 >/dev/null 2>&1; then
-    stage=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("claimed_stage", "unknown"))' "$report" 2>/dev/null || echo unknown)
+    stage=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print(d.get("claimed_stage", "unknown") if isinstance(d, dict) else "unknown")' "$report" 2>/dev/null || echo unknown)
   fi
   message="Idle ${idle} min, last commit ${last_age} min ago, stage ${stage}"
   printf '\aALERT: %s\n' "$message" >&2
