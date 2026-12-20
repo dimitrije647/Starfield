@@ -6,10 +6,6 @@ hints, verdicts, or later-stage material, and send nothing between dispatches. R
 every `<...>` placeholder before pasting, and insert the opening `@architect` with the
 mention picker so it is a real mention.
 
-When requirements define a measurable objective, deliver and verify the correct
-baseline first. Only then attempt a bounded improvement on the same inputs, and keep
-it only if correctness is preserved and the measure improves.
-
 Placeholders:
 - `<WORKSPACE>`: absolute path holding `starfield-buildathon-2026/` and `band-work/`.
 - `<KICKOFF>`: `<WORKSPACE>/starfield-buildathon-2026`.
@@ -62,21 +58,43 @@ and never change a frozen or earlier stage folder.
 
 Add every configured seat to the room before the first handoff; if the room reports a
 named seat as absent, retry the handoff. Keep every seat busy within the current stage
-and spread the work so no single seat does nearly all of it. Each seat commits small
-changes under its own Git author (its seat name) and posts each commit's full hash in
-the room.
+and spread the work so no single seat does nearly all of it. Agree file ownership
+before parallel work so two seats never edit the same file simultaneously. Each seat
+commits small changes under its own Git author (its seat name) and posts each commit's
+full hash in the room. The lead seat plans, splits, integrates, freezes, copies, and
+reports; it never writes, edits, or commits implementation or test code outside
+Recovery.
 
 Send your first handoff of the stage to the verifier with the complete task and full
 requirements. The verifier replies with a numbered requirement list; split the work and
-hand it to the implementers with that list. The verifier alone runs the official checks,
-one at a time; implementers run only their own builds and unit tests. Make every
-handoff and reply by @handle carrying the complete task and complete requirements, split
-into numbered messages if long.
+hand it to the implementers with that list. The verifier writes and commits its own
+independent tests under `checks/` at the result root before accepting the stage and
+alone runs the official checks, one at a time; a check run by any other seat is invalid
+and must be re-run. The lead and implementers never run an official check or harness
+command for any reason, even a smoke test or quick validation; they run only their own
+builds and unit tests. Every check runs on a clean committed tree at the posted
+handoff revision; implementers commit and post the revision before requesting a check.
+Make every handoff and reply by @handle carrying the complete task and complete
+requirements, split into numbered messages if long.
 
-Work in parallel where independent, but run one official check at a time. From this
-dispatch until your final report, ask no one for clarification, approval,
-confirmation, or a decision, and never wait for a reply. If the band cannot proceed,
-record the blocker and evidence as the stage outcome.
+Freeze means the `stage-<N>-frozen` tag is created and verified on the frozen commit
+and posted with the full hash to all seats; copy a frozen folder forward only after
+the tag exists, never without it.
+
+Where requirements define a measurable objective, deliver and verify the correct
+baseline first. Once the verifier accepts the stage as correct, attempt at most one
+bounded improvement on the same inputs within about a third of the stage's elapsed
+time; keep it only if every check stays green and the measure improves, otherwise
+freeze the verified baseline.
+
+Work in parallel where independent, but run one official check at a time. End every
+turn with a message by @handle that gives a named seat its next action, or with the
+final outcome; never end a turn waiting silently, and never reply to a bare
+acknowledgement. If a seat you depend on reports an error or a provider limit, re-send
+the complete handoff once; after that @architect applies Recovery and reassigns the
+item. From this dispatch until your final report, ask no one for clarification,
+approval, confirmation, or a decision, and never wait for a reply. If the band cannot
+proceed, record the blocker and evidence as the stage outcome.
 --- END ---
 
 ## All-stages-at-once dispatch
@@ -126,19 +144,41 @@ when there is one, is expected to fail and is not a failure.
 
 Add every configured seat to the room before the first handoff; if the room reports a
 named seat as absent, retry the handoff. Keep every seat busy within the current stage
-and spread the work so no single seat does nearly all of it. Each seat commits small
-changes under its own Git author (its seat name) and posts each commit's full hash in
-the room.
+and spread the work so no single seat does nearly all of it. Agree file ownership
+before parallel work so two seats never edit the same file simultaneously. Each seat
+commits small changes under its own Git author (its seat name) and posts each commit's
+full hash in the room. The lead seat plans, splits, integrates, freezes, copies, and
+reports; it never writes, edits, or commits implementation or test code outside
+Recovery.
 
 Send your first handoff of each stage to the verifier with the complete task and full
 requirements. The verifier replies with a numbered requirement list; split the work and
-hand it to the implementers with that list. The verifier alone runs the official checks,
-one at a time; implementers run only their own builds and unit tests. Make every
-handoff and reply by @handle carrying the complete task and complete requirements, split
-into numbered messages if long.
+hand it to the implementers with that list. The verifier writes and commits its own
+independent tests under `checks/` at the result root before accepting each stage and
+alone runs the official checks, one at a time; a check run by any other seat is invalid
+and must be re-run. The lead and implementers never run an official check or harness
+command for any reason, even a smoke test or quick validation; they run only their own
+builds and unit tests. Every check runs on a clean committed tree at the posted
+handoff revision; implementers commit and post the revision before requesting a check.
+Make every handoff and reply by @handle carrying the complete task and complete
+requirements, split into numbered messages if long.
 
-Work in parallel where independent, but run one official check at a time. From this
-dispatch until your final report, ask no one for clarification, approval,
-confirmation, or a decision, and never wait for a reply. If the band cannot proceed,
-record the blocker and evidence as the stage outcome.
+Freeze means the `stage-<N>-frozen` tag is created and verified on the frozen commit
+and posted with the full hash to all seats; copy a frozen folder forward only after
+the tag exists, never without it.
+
+Where requirements define a measurable objective, deliver and verify the correct
+baseline first. Once the verifier accepts the stage as correct, attempt at most one
+bounded improvement on the same inputs within about a third of the stage's elapsed
+time; keep it only if every check stays green and the measure improves, otherwise
+freeze the verified baseline.
+
+Work in parallel where independent, but run one official check at a time. End every
+turn with a message by @handle that gives a named seat its next action, or with the
+final outcome; never end a turn waiting silently, and never reply to a bare
+acknowledgement. If a seat you depend on reports an error or a provider limit, re-send
+the complete handoff once; after that @architect applies Recovery and reassigns the
+item. From this dispatch until your final report, ask no one for clarification,
+approval, confirmation, or a decision, and never wait for a reply. If the band cannot
+proceed, record the blocker and evidence as the stage outcome.
 --- END ---
