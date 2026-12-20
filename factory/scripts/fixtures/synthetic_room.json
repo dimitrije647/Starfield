@@ -1,0 +1,80 @@
+{
+  "exportedAt": "2026-12-19T10:05:00Z",
+  "filters": {
+    "eventTypes": [],
+    "senders": []
+  },
+  "room": {
+    "id": "room-synthetic",
+    "name": "Synthetic Practice"
+  },
+  "scope": "full",
+  "messages": [
+    {
+      "content": "Build stage 1.",
+      "id": "m1",
+      "insertedAt": "2026-12-19T10:00:00Z",
+      "messageType": "text",
+      "metadata": {},
+      "senderId": "user-human",
+      "senderName": "Human",
+      "senderType": "User",
+      "threadId": null
+    },
+    {
+      "content": "@[[seat-builder]] please build the storage layer.",
+      "id": "m2",
+      "insertedAt": "2026-12-19T10:00:10Z",
+      "messageType": "text",
+      "metadata": {},
+      "senderId": "seat-architect",
+      "senderName": "Architect",
+      "senderType": "Agent",
+      "threadId": null
+    },
+    {
+      "content": "calling write tool",
+      "id": "m3",
+      "insertedAt": "2026-12-19T10:00:20Z",
+      "messageType": "tool_call",
+      "metadata": {},
+      "senderId": "seat-architect",
+      "senderName": "Architect",
+      "senderType": "Agent",
+      "threadId": null
+    },
+    {
+      "content": "@[[seat-architect]] storage layer is done.",
+      "id": "m4",
+      "insertedAt": "2026-12-19T10:00:30Z",
+      "messageType": "text",
+      "metadata": {},
+      "senderId": "seat-builder",
+      "senderName": "Builder",
+      "senderType": "Agent",
+      "threadId": null
+    },
+    {
+      "content": "@[[seat-architect]] starting on the UI.",
+      "id": "m5",
+      "insertedAt": "2026-12-19T10:00:40Z",
+      "messageType": "text",
+      "metadata": {},
+      "senderId": "seat-innovator",
+      "senderName": "Innovator",
+      "senderType": "Agent",
+      "threadId": null
+    },
+    {
+      "content": "tests pass",
+      "id": "m6",
+      "insertedAt": "2026-12-19T10:00:50Z",
+      "messageType": "text",
+      "metadata": {},
+      "senderId": "seat-builder",
+      "senderName": "Builder",
+      "senderType": "Agent",
+      "threadId": null
+    }
+  ]
+}
