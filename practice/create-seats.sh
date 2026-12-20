@@ -7,7 +7,7 @@ DRY=(); [ "${1:-}" != --dry-run ] || { DRY=(--dry-run); shift; }
 W=$(realpath -m "${1:-$HOME/dark-factory}"); OP="$W-operator"
 . "$OP/settings.env"
 for s in architect builder innovator challenger; do
-  if band list | grep -qE "(^|[[:space:]])$OWNER/$PREFIX$s([[:space:]]|$)"; then
+  if grep -qE "(^|[[:space:]])$OWNER/$PREFIX$s([[:space:]]|$)" < <(band list); then
     echo "Stop: $OWNER/$PREFIX$s already exists. Use another seat prefix." >&2; exit 1
   fi
 done

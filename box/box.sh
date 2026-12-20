@@ -9,7 +9,7 @@ NAME=${BOX_NAME:-dark-factory}; IMAGE=dark-factory-box; FH=${FACTORY_HOME:-$HOME
 KIT=/home/factory/.kit/practice  # copied in by `setup`, never the whole repository
 
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; }
-as_factory() { docker exec $([ -t 0 ] && echo -it || echo -i) -u factory -w /home/factory "$NAME" "$@"; }
+as_factory() { local t=(-i); [ -t 0 ] && t=(-it); docker exec "${t[@]}" -u factory -w /home/factory "$NAME" "$@"; }
 
 case "${1:-}" in
 build)

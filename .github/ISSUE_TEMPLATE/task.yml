@@ -1,0 +1,53 @@
+name: Task
+description: One unit of work on the factory. Agents may take it only if it is labelled agent-ready and unassigned.
+labels: []
+body:
+  - type: dropdown
+    id: goal
+    attributes:
+      label: Goal
+      description: Which goal in AGENTS.md this moves
+      options:
+        - 1. Pass the gates
+        - 2. Build to the spec
+        - 3. Push the chain
+        - 4. Beat the starting policy
+        - 5. Stay fast and cheap
+        - Collaboration / tooling
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: The change, in a few sentences
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Files or folders this may touch. Anything else is out of scope.
+      placeholder: factory/FACTORY.md
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A command to run or evidence to attach to the PR
+    validations:
+      required: true
+  - type: textarea
+    id: out
+    attributes:
+      label: Out of scope
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who can do it
+      options:
+        - agent-ready (no Band, sign-ins or judgement needed)
+        - human-only (Band, sign-ins, harness runs, or a decision)
+    validations:
+      required: true
