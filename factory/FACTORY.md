@@ -159,12 +159,44 @@ provider, tokens, time and spend are recorded here by hand.
 
 ## Practice-run observations
 
-- TODO: record measured wall time and model spend per stage and per seat.
-- TODO: record the model/provider arrangement we started with, what we changed, and
-  why.
-- TODO: record a working mode or handoff format we tried that slowed the band down.
-- TODO: record a bad result the challenger caught that a simpler review would have
-  missed.
+From the 2026-12-19 stage-1 MVP rehearsal, run outside Band Desktop with seats
+simulated as Paseo agents in a practice repo (not a submission):
+
+- The first drafts used `deepseek-v4-pro`. They were judged weaker and outdated, so
+  the band switched to `opencode-go/deepseek-v4.1-flash` (high), which rewrote most
+  of the service and the test suite. Independent reviews used Claude Opus 5.5.
+- The implementer built a Go standard-library service with an append-only fsync'd
+  log, one mutex and group commit. The challenger wrote 86 spec requirements and 103
+  black-box tests, plus a restart test and an independent starting-policy oracle.
+- On the local binary, 103 of 103 challenger tests passed. The kill -9 restart test
+  passed, and two audited runs were clean. Losses were 80,301,721 and 73,894,441,
+  equal to the starting-policy baseline (score 0).
+- The official stage-1 check passed in host mode in 13 s. Isolated mode passed in
+  3 min 7 s on its first run, including building the 1.9 GB runner image. The stage-2
+  probe failed as intended.
+- Independent review from a different model family caught real defects every round.
+  Each was fixed through the owning seat. The service defects included integer
+  overflow in day arithmetic, an unparseable last log line blocking startup, state
+  mutated before persist, and fsync under the global lock (with a simulated 10 ms
+  fsync, group commit cut maximum latency from 537 ms to 32 ms). The test defects
+  included an oracle off-by-one at zero capacity, invalid random inputs, and a restart
+  script that killed only the shell. The factory-document defects included dispatch
+  not addressed to the lead, no guaranteed `@handle` reciprocity, an overshoot suite
+  read as a failure, implementers running official checks, and a recovery rule that
+  contradicted never rewriting history.
+- Lessons: an independent reviewer on a different model family pays for itself each
+  round. Tell the challenger which tests are normative and which are starting-point
+  material, or it will pin non-required behaviour. Later stages import the previous
+  stage's export, so persisted formats must be versioned and readable forward. Docker
+  bridge networking needs the running kernel's modules, or `harness run` fails before
+  any test.
+- TODO: record measured wall time and model spend per seat and per stage in a Band
+  Desktop run. The rehearsal measured local check time only.
+- TODO: record a working mode or handoff format that slowed the band down in a timed
+  comparison. No practice run has measured this yet.
+- TODO: record a Band Desktop run. The rehearsal was outside Band Desktop, the
+  planner is still the starting policy, and reciprocal `@handle` mentions from real
+  OpenCode seats are still unproven.
 
 Default stack, to confirm or replace in practice runs (the band may deviate when a
 stage's spec gives a reason, and writes the reason down):
