@@ -151,19 +151,46 @@ Linux user, so confirm before dispatch that each seat commits under its own iden
 them). The exact per-seat Git configuration command is **unverified**: the sources give
 the rule but no shared-user command. (Guide: Prepare; The repository you submit.)
 
-## 3. Seats
+## 3. Pre-dispatch checklist
+
+Complete this checklist before the single dispatch. These are operator checks; do not
+send the results or any follow-up instructions into the submitted room.
+
+- [ ] New room and result repository; no practice room, reused repo, or prior agent
+  memory. Confirm OpenCode state reset and no repo/global instructions are loaded.
+- [ ] Four configured seat identities are exactly Architect, Builder, Innovator and
+  Challenger, with the handles `architect`, `builder`, `innovator`, `challenger`.
+  Remove stale seats with colliding handles before creating these seats. Verify real
+  reciprocal mentions in a separate test room, not the submitted room.
+- [ ] Each mandate header matches the actual harness, model, provider and effort.
+  Current decision in #34 is OpenCode Go `opencode-go/deepseek-v4.1-flash` for all
+  four seats. Confirm provider quota and headroom before dispatch. #34 has not yet
+  recorded the measured headroom or an approved fallback; do not assume either.
+- [ ] Docker daemon is running; build the box and confirm the harness runner image is
+  available. Confirm Chromium installation/browser checks work in isolated mode.
+- [ ] Check available host and box memory and disk space; confirm Band and model
+  authentication without placing credentials in a repository or command history.
+- [ ] Kickoff checkout, Python 3.12+ virtual environment, harness dependencies and
+  stage specifications are present. The full specification set is available at
+  kickoff, but give seats only the current stage's material when it starts.
+- [ ] Submission scripts and usage/cost tooling are present and their documented
+  prerequisites are met. PR #42 for issue #38 remains draft; its exact `harness
+  usage` output, preflight and final assembly checks are not verified. Do not claim
+  submission readiness until those checks pass.
+
+## 4. Seats
 
 Create the four submitted seats with the seat script for the submitted run, passing the
 absolute result-repository path as its argument:
 
 ```bash
-# TODO: #12 — factory/scripts/create_seats.sh does not exist yet.
-factory/scripts/create_seats.sh --dry-run /home/factory/dark-factory/band-work/result
-factory/scripts/create_seats.sh /home/factory/dark-factory/band-work/result
+box/box.sh factory-seats --dry-run /home/factory/dark-factory/band-work/result
+box/box.sh factory-seats /home/factory/dark-factory/band-work/result
 ```
 
-If #12 adds a `box/box.sh` wrapper, use the wrapper it documents. (TODO: #12.) The script
-reads the mandate headers and sends no messages. Use the unprefixed seat names/handles
+`factory-seats` copies only the seat script and mandates into the box and invokes
+`factory/scripts/create_seats.sh`; `--dry-run` prints the proposed creates. It sends
+no messages. Use the unprefixed seat names/handles
 `architect`, `builder`, `innovator`, `challenger` so every seat name matches its mandate
 file (`mandates/architect.md`, …); a prefix such as `arch-` risks gate 1. (Guide: The
 repository you submit; `factory/README.md` Step 2.)
@@ -179,7 +206,7 @@ Reconfirm the `@handle` exchange in a **separate test room**:
 sending as a seat; the guide only states the requirement in Four gates, Prepare, and
 Build and check each stage.)
 
-## 4. Room and dispatch
+## 5. Room and dispatch
 
 Fill in the **all-stages-at-once** dispatch from `factory/DISPATCH.md` before opening the
 real room, and save it to a file on the host. This command extracts that block and
@@ -212,7 +239,7 @@ stage; Agent Teamwork evidence; `factory/README.md` Step 7.) The exact Band UI s
 creating a room and adding seats are **unverified**: the sources name the requirement
 but no command or click path.
 
-## 5. Dispatch once, then watch only
+## 6. Dispatch once, then watch only
 
 In the new room, paste the complete contents of `~/dispatch-exposure-all.txt` and send
 it **once**:
@@ -232,7 +259,54 @@ Watch for the real room log to show at least two seats addressing each other by
 `@handle` with a reply in each direction; this is gate 2. (Guide: Four gates; Agent
 Teamwork evidence; Check and submit.)
 
-## 6. Cut rule — Mon 14:00 CET
+### Read-only factory observer
+
+Issue #37's proposed observer interface is `factory/scripts/watch_run.sh
+<result-repo> <checks-dir> [--idle-min N] [--interval N] [--box]`.
+
+PR #41 is still open and the script is not on `main`. Use this only after PR #41 is
+merged or the approved script is otherwise present in the operator checkout; until
+then this step is blocked. Example after it is available:
+
+```bash
+factory/scripts/watch_run.sh "$RESULT_HOST" "$WORKSPACE_HOST/band-work/checks" \
+  --idle-min 30 --interval 120
+```
+
+It reports recent commits/authors, stage folders, frozen tags, the latest check
+report, and whether new commits or check results appeared. An idle alert means only
+that the observer saw no such change for the configured interval; it is informational,
+not proof of failure. Confirm status from the recorded repo/check evidence only. The
+optional `--box` process inspection and notification behavior require verification on
+the target Linux box; do not treat them as verified here. The observer is read-only
+and must not message or intervene in the Band room.
+
+## 7. Timeline and cut — Mon 14:00 CET
+
+Issue #22's proposed schedule is dispatch at about 01:00 CET after quota reset; check
+for the first commit at +1 hour, stage 1 claimed and frozen by +3 hours, read-only
+human observations at 08:00 and 12:00, and cut at 14:00. The actual start time and
+deadline remain subject to confirmation in #18. The 08:00 and 12:00 observations
+must not send messages or otherwise steer the submitted room.
+
+## 8. Abort and fresh-run policy (proposed; team approval required)
+
+The participant guide treats reruns until a passing result as an autonomy failure.
+Do not restart a run for a poor result, slow progress, or a failed stage. A fresh run
+may be considered only when a fixable factory or infrastructure defect invalidates
+the run, and only after the defect is corrected; it requires a fresh room, result
+repository and empty agent memory. Proposed cutoff: abort only if stage 1 is not
+frozen by 05:30 CET, permit at most one fresh dispatch by 06:00 CET, and never abort
+once stage 1 is frozen. Mark the abandoned run as practice and never submit it.
+These timing defaults are a proposal from #36 and require team confirmation in review.
+
+For quota exhaustion, agent inactivity, infrastructure failure, repeated stage
+failure, or insufficient remaining time: do not intervene in the active room. Record
+the observable blocker, let the run reach its documented outcome/cut, and do not
+reroll for luck. A team-approved fresh-run policy may be used only for a corrected,
+fixable factory or infrastructure defect and only within the proposed cutoff above.
+
+## 9. Cut procedure
 
 At **Mon 2026-12-21 14:00 CET**, stop the seats whatever state they are in. Do not send
 them a wrap-up message; that would be additional human input. (Issue #13; Guide: Build
@@ -254,9 +328,9 @@ Record what happened for `FACTORY.md`: the stage reached, harness verdict lines,
 blocker, and the final report/commit facts, without touching `stage-*/`. (Guide: Check
 and submit; Before you submit; The repository you submit.)
 
-## 7. After the run
+## 10. After the run
 
-### 7.1 Download the room log
+### 10.1 Download the room log
 
 Download the full session from the Band console in the host browser; nothing in the box
 is needed for this (`box/README.md`):
@@ -283,7 +357,7 @@ Read `room.json` before committing. Nothing redacts it; `harness check` scans fo
 credential shapes, but if you find a private value, rotate the credential and replace the
 value in `room.json` with `[REDACTED]`. (Guide: Record the room; Before you submit.)
 
-### 7.2 Generate `usage.json`
+### 10.2 Generate `usage.json`
 
 Run `harness usage` inside the box, against the seats' home only, so the operator's dev
 sessions on the host are excluded. It prints the sessions it counted:
@@ -303,38 +377,37 @@ rerun the same command adding `--exclude <session-id-or-name-fragment>` for that
 sessions, and no seat runs either, so it will contain no seat sessions. Record every
 seat's model, provider, tokens, time and spend by hand in `FACTORY.md`.
 
-### 7.3 Costs and factory documents
+### 10.3 Costs and factory documents
 
 Run the cost tool for per-seat tokens, time and spend, and use it plus the room facts to
 finish the documents:
 
 ```bash
-# TODO: #16 — factory/scripts/seat_costs.py does not exist yet.
-python3 factory/scripts/seat_costs.py
+python3 -I factory/scripts/seat_costs.py --help
 ```
 
-Use its documented flags (it reads the seats' OpenCode store and `usage.json`, and can
-take `--prices` and `--room "$RESULT_HOST/room.json"`). (TODO: #16.)
+Use its documented flags; it reads the seats' OpenCode store and `usage.json`, and can
+take `--prices` and `--room "$RESULT_HOST/room.json"`. The script requires explicit
+seat/session mapping to attribute shared-home OpenCode sessions; do not infer missing
+usage, tokens or cost.
 
 On the host, fill in `factory/README.md` (team name/members and track) and
 `factory/FACTORY.md` (the measured cost/time table, OpenCode seats, practice
-observations, final report and no remaining `TODO` or placeholders). Write them yourself
+observations, final report and no remaining task markers or placeholders). Write them yourself
 and confirm no placeholders remain:
 
-```bash
-grep -RInE 'TODO|<TEAM NAME>|<[A-Z][A-Z ]+>' factory/README.md factory/FACTORY.md || echo "no placeholders"
-```
+The assemble script checks `README.md` and `FACTORY.md` for task markers and
+placeholders before reporting readiness.
 
 (Guide: Check and submit; Before you submit; The repository you submit.)
 
-### 7.4 Assemble and check the result repository
+### 10.4 Assemble and check the result repository
 
 Run the assemble script against the result repository; it copies README, FACTORY and
 mandates, never touches `stage-*/`, checks `room.json`/`usage.json`, rejects placeholders,
 runs gitleaks, runs `harness check`, and prints the git commands for you to run:
 
 ```bash
-# TODO: #14 — factory/scripts/assemble_submission.sh does not exist yet.
 factory/scripts/assemble_submission.sh "$RESULT_HOST"
 ```
 
@@ -354,7 +427,7 @@ Four gates.) You can also run the mandate checker with the room download:
 factory/scripts/check_mandates.sh "$RESULT_HOST/room.json"
 ```
 
-### 7.5 Commit and push without rewriting history
+### 10.5 Commit and push without rewriting history
 
 Run the `git add`/`git commit`/`git push` commands printed by `assemble_submission.sh`,
 or these exact commands from the host. Do not amend, rebase, squash, or force-push; push
@@ -373,19 +446,18 @@ cd -
 The seats had no push credentials, so this host push publishes the history the band
 made. (Guide: Agent Teamwork evidence; Prepare.)
 
-### 7.6 Fresh-clone preflight
+### 10.6 Fresh-clone preflight
 
 Run the fresh-clone preflight script with `--isolated` and the published repository URL:
 
 ```bash
-# TODO: #15 — factory/scripts/preflight_submit.sh does not exist yet.
 factory/scripts/preflight_submit.sh "$RESULT_REPO_URL" --isolated
 ```
 
 It clones into a new temporary directory, runs `harness check`, fails on gitlinks,
 nested `.git`, symlinks or `.gitmodules`, summarises the room, and with `--isolated` runs
 `harness run --track exposure --repo <clone> --all --mode isolated` with a fresh `--out`.
-(Guide: Before you submit; Check and submit; TODO: #15.)
+(Guide: Before you submit; Check and submit.)
 
 If #15 is not available yet, run the guide's fresh-clone commands directly:
 
@@ -402,7 +474,7 @@ cd ..
 Each folder must claim its stage in the `--all` run; a folder counts only if every
 earlier folder counts too. (Guide: The repository you submit; Before you submit.)
 
-### 7.7 Before you submit checklist
+### 10.7 Before you submit checklist
 
 Work through the guide's fresh-clone checks before submitting:
 
@@ -423,7 +495,7 @@ Work through the guide's fresh-clone checks before submitting:
 5. Skim the repository for private values that automatic redaction would not recognise;
    if you find a credential, rotate it. (Guide: Before you submit item 7.)
 
-## 8. Submit
+## 11. Submit
 
 Send the repository URL, the presentation, and the video to the event lead through the
 submission channel announced for this event. Keep the receipt. The organizer records the
