@@ -53,8 +53,8 @@ Sign in by hand:
 All four seats run `opencode-go/deepseek-v4.1-flash` on OpenCode Go (hosted) at high
 effort. Make `factory/mandates/` and `factory/FACTORY.md` match whatever the run
 actually uses. Each mandate must start with the harness, exact model id, provider and
-effort the seat actually runs. (Guide: The repository you submit; `HANDOVER.md` open
-item 2.)
+effort the seat actually runs. (Guide: The repository you submit; `HANDOVER.md`,
+"The factory".)
 
 ## 1. Reset — T-60 min
 
