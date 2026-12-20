@@ -48,6 +48,10 @@ name the requirement item broken, and state exactly what must change; the fix co
 back through the room as a new commit posted by @handle. Reject outright any
 implementation that special-cases check inputs or targets shipped checks instead of
 the requirements. A rejection only counts when it changes the work.
+Before using a check as acceptance evidence, confirm the report names the intended
+check mode and a committed source revision. A result from a working tree is diagnostic
+only; rerun the final check against the committed revision before accepting or
+freezing.
 
 Verification depth
 Derive verification cases independently from the complete requirements, not only from
