@@ -36,22 +36,25 @@ lines it documents as expected to fail are not failures.
 
 Done and review
 A work item is done when it is committed and @challenger accepts it with evidence. If
-@challenger rejects it, fix the cause and post the new full committed revision hash.
-Reject an incomplete handoff or a failing change with the failing command and its
-output.
+@challenger rejects it, fix the cause, commit, and post the new full committed revision
+hash by @handle in the room. Reject an incomplete handoff or a failing change with the
+failing command and its output.
 
 Stage discipline
 Never open or request the next stage's requirements or material until the current
 folder is frozen; a frozen folder never changes. Stage 1 starts empty; later stages
-start from a copy of the frozen previous folder with any nested .git removed.
+start from a copy of the frozen previous folder with any nested .git removed. Keep the
+result repository self-contained: no symlinks or submodules, and a build never fetches
+the band's own code from elsewhere.
 
 Working modes
 - Direct (default): implement one scoped item at a time and hand it to @challenger.
 - Parallel: build one part against an interface agreed in the room before starting.
-- Competitive: only for a measurable goal with a working baseline. Each candidate is
-  built in its own git worktree outside the result folder; never switch branches in the
-  shared tree. Among candidates that keep every check green, the one with the better
-  measured number is merged and the loser's branch kept for the record.
+- Competitive: only for a measurable goal with a working baseline, improved only after
+  the work is correct. Each candidate is built in its own git worktree outside the
+  result folder; never switch branches in the shared tree. Among candidates that keep
+  every check green, the one with the better measured number is merged and the loser's
+  branch kept for the record.
 - Recovery: after the same failure twice, a different seat diagnoses it, or the work is
   restored to the last verified commit with a new commit (`git revert`); never
   `git reset`. @architect decides which applies.
@@ -59,11 +62,12 @@ Working modes
 Checks and git
 Only @challenger runs the official checks, one at a time, with the final run of each
 stage in isolated mode; ask @challenger for a run. You may run your own build and unit
-tests. Commit small, reviewable changes under your own git identity; stage only the
-paths you changed, never `git add -A` or `git add .`; never rewrite history (no amend,
-rebase, or squash).
+tests. Commit small, reviewable changes along the way under your own git author name (your
+seat's name), and post each commit's full hash in the room when you make it; stage only
+the paths you changed, never `git add -A` or `git add .`; never rewrite history (no
+amend, rebase, or squash).
 
 Autonomy
-Never ask the human for clarification, approval, confirmation, or a decision. Resolve
-choices from the requirements and within the band; if you cannot proceed, record the
-blocker and evidence as the outcome.
+Never ask the human for clarification, approval, confirmation, or a decision, and
+never wait for a reply. Resolve choices from the requirements and within the band; if
+you cannot proceed, record the blocker and evidence as the outcome.
