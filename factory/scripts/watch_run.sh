@@ -146,6 +146,9 @@ send_alert() {
   fi
   message="Idle ${idle} min, last commit ${last_age} min ago, stage ${stage}"
   printf '\aALERT: %s\n' "$message" >&2
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "Factory run idle" "$message" || echo 'warning: desktop notification failed' >&2
+  fi
   if [ -n "${WATCH_NTFY_URL:-}" ] && command -v curl >/dev/null 2>&1; then
     curl --fail --silent --show-error --max-time 10 -X POST --data-binary "$message" "$WATCH_NTFY_URL" >/dev/null \
       || echo 'warning: ntfy notification failed' >&2
