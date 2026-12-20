@@ -1,0 +1,6 @@
+# A mistake in these files can disqualify the entry, so the other person must approve.
+# GitHub never counts the author's own approval.
+/factory/mandates/   @dimitrije647 @DzigiBauk
+/factory/FACTORY.md  @dimitrije647 @DzigiBauk
+/AGENTS.md           @dimitrije647 @DzigiBauk
+/.github/            @dimitrije647 @DzigiBauk

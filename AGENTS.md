@@ -87,3 +87,26 @@ write the reason down.
 Use your judgement. Prefer the smallest thing that moves a goal above. Test an idea in a
 practice run (on the toy or a practice Exposure stage) rather than arguing about it. Write
 down what you tried, what it cost and what happened. That record becomes `FACTORY.md`.
+
+## Collaborating
+
+Two people, each with their own agents, share this repository. Work is tracked in GitHub
+issues on `dimitrije647/Starfield`.
+
+1. **Take only `agent-ready` issues that have no assignee.** Claim one by assigning your
+   human (`gh issue edit N --add-assignee @me`) and commenting which agent took it.
+   `human-only` issues are never yours. Those cover Band, sign-ins, harness runs and decisions.
+2. **Use one branch and one worktree per issue.** Name the branch `<person>/<issue>-<slug>`
+   and create it with `git worktree add ../starfield-<issue> -b <branch> origin/main`.
+   Touch only the files in the issue's scope.
+3. **Open a PR that says `Closes #N` and includes the evidence.** Never push to `main`, never
+   force-push, and never rewrite `practice-result`. CI checks the mandates, shell scripts
+   and secrets. Changes to mandates, `FACTORY.md`, this file or `.github/` need the other
+   person's approval.
+4. **Never touch** a result repository, Band, the seats' container or any sign-in. If an
+   issue turns out to need one, comment why, relabel it `human-only` and unassign yourself.
+5. **Before you stop,** comment on the issue with where it stands.
+
+Write new practice-log entries as their own file in `factory/practice-log/`, not in
+`PRACTICE-LOG.md`. Check the pinned `shared-resource` issue before you use the Band account,
+the Claude subscription or the machine that runs checks.

@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mandates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Unpack kickoff package
+        run: |
+          python -I -c "import zipfile; zipfile.ZipFile('starfield-buildathon-2026-main.zip').extractall('/tmp/kickoff')"
+          mv /tmp/kickoff/starfield-buildathon-2026-main starfield-buildathon-2026
+          python -m venv starfield-buildathon-2026/.venv
+          starfield-buildathon-2026/.venv/bin/pip install -q -r starfield-buildathon-2026/harness/requirements.txt
+      - name: Mandates are generic
+        run: factory/scripts/check_mandates.sh
+      - name: Mandates do not point at dev-only files
+        run: |
+          if grep -RnE 'AGENTS\.md|HANDOVER\.md|band-work/|practice/|harness-probe' factory/mandates; then
+            echo "A mandate refers to a dev-only file or folder (above)." >&2
+            exit 1
+          fi
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning practice/*.sh box/*.sh box/xdg-open factory/scripts/*.sh .github/*.sh
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact -v
