@@ -1,7 +1,8 @@
 # Handover: Dark Factory, continuing on Arch Linux
 
 State on 2026-12-20. Our entry for **Starfield × BAND: Dark Factory**, track `exposure`.
-Our notes give the submission deadline as **2026-12-21 18:00 CET**; confirm it on the event page.
+Deadline: **2026-12-21 17:00 UTC (18:00 CET)**, confirmed on the event page (the guide itself
+does not state the date).
 
 Design and rules are in `AGENTS.md`. The official rules are in `docs/participant-guide.md` inside the
 kickoff package, and they win if anything here disagrees.
@@ -10,9 +11,9 @@ kickoff package, and they win if anything here disagrees.
 
 | Part | State |
 |---|---|
-| Factory: four mandates, `FACTORY.md`, dispatch text | Written. `FACTORY.md` and `factory/README.md` still have TODOs for team, cost and observations |
-| Band messages between the four seats | Confirmed in both directions in a test room on Windows |
-| Toy practice run in Band | **Not started.** The preflight stopped it: the seats were not isolated (`practice/PREFLIGHT-01.md`) |
+| Factory: four mandates, `FACTORY.md`, dispatch text | Written. `factory/README.md` still has TODOs for the team name and members; `FACTORY.md` keeps TODOs for measured cost, time and run observations, filled in after the submitted run |
+| Band messages between the four seats | Confirmed in both directions in a test room on Windows, and on Arch in the box with real `@[[id]]` mentions (#3) |
+| Toy practice run in Band | **Stage 1 done, then stopped** (#4): all four seats on the free OpenCode model, Challenger accepted after about 7 minutes, `claimed stage: 1`; the free model's HTTP 429 stopped it before the freeze tag. An Exposure dress rehearsal followed in Band (#33); its findings changed the mandates (#43) and `RUNBOOK.md` (#44). The changed mandates have not run in Band yet |
 | Exposure stage 1 | Practice version on branch `practice-result`, commit `dfa4c89`. The harness gave `claimed stage: 1` in host and isolated mode; evidence in `band-work/checks/` |
 | Exposure stages 2 to 4 | Do not exist |
 | Planner | Still the starting policy from the spec, so it scores no improvement |
@@ -37,11 +38,10 @@ The practice service was built outside a Band room, so it cannot be submitted. I
 
 | Seat | Harness | Model in `factory/` | Model in `practice/` |
 |---|---|---|---|
-| Architect, Builder, Innovator | OpenCode 2.6.5 | `opencode-go/deepseek-v4.1-flash` (needs OpenCode Go) | `opencode/deepseek-v4.1-flash-free` (no sign-in) |
-| Challenger | Claude Code 2.1.353 | `claude-opus-5-5`, high effort | The same, on a Claude subscription |
+| Architect, Builder, Innovator, Challenger | OpenCode 2.6.5 | `opencode-go/deepseek-v4.1-flash` (needs OpenCode Go) | `opencode/deepseek-v4.1-flash-free` (no sign-in) |
 
-Band version used: 0.6.3. Decide which OpenCode model the submitted run uses, then make the mandates
-and `FACTORY.md` match it.
+Band version used: 0.6.3. The submitted run uses `opencode-go/deepseek-v4.1-flash` for all four seats
+(#32); the mandates and `FACTORY.md` match it.
 
 ## Set up the Arch laptop
 
@@ -53,11 +53,11 @@ and `FACTORY.md` match it.
 ```bash
 sudo pacman -Syu --needed git python nodejs npm docker docker-buildx unzip curl \
   webkit2gtk-4.1 gtk3 libayatana-appindicator fuse2 nss alsa-lib
-sudo npm install -g --allow-scripts=@opencode/cli,@anthropic-ai/claude-code \
-  @opencode/cli@2.6.5 @anthropic-ai/claude-code@2.1.353
+sudo npm install -g --allow-scripts=@opencode/cli \
+  @opencode/cli@2.6.5
 ```
 
-Keep `--allow-scripts`: npm 12 otherwise skips the install step of both tools and they do not run.
+Keep `--allow-scripts`: npm 12 otherwise skips the install step of OpenCode and it does not run.
 Restart the laptop if the kernel was updated; Docker networking fails until then.
 
 ### 2. A separate user for the seats
@@ -74,7 +74,7 @@ sudo chmod 700 "$HOME"
 
 **Remaining risk:** membership in the `docker` group equals root on the laptop, so this separates
 accounts but does not contain a hostile command. Use a laptop or VM without other valuable data or
-containers. The seats can also read the Band and Claude sign-ins of the `factory` user.
+containers. The seats can also read the Band and OpenCode sign-ins of the `factory` user.
 
 Sign in to the desktop as `factory` for everything below.
 
@@ -128,8 +128,7 @@ If the AppImage does not start, unpack it with `~/Apps/Band.AppImage --appimage-
 Sign in by hand, as `factory`:
 
 1. **Band:** in the app. This can end the Band session on the Windows computer; use **Reconnect** there.
-2. **Claude Code:** run `claude`, then `/login`, and choose the subscription.
-3. **OpenCode:** no sign-in for the free model. OpenCode Go needs its own sign-in.
+2. **OpenCode:** no sign-in for the free model. OpenCode Go needs its own sign-in (`opencode auth login`).
 
 ### 6. Create the practice seats
 
@@ -168,24 +167,22 @@ git worktree add ../starfield-practice practice-result
 
 ## Open items
 
-1. Run the Toy practice in Band and record time, tokens and errors in `factory/PRACTICE-LOG.md`.
-2. Choose the OpenCode model and provider for the submitted run.
-3. Fill in the TODOs in `factory/FACTORY.md` and `factory/README.md`.
-4. Do the submitted run: new room, new result repository, one dispatch per stage.
-5. Export `room.json` and `usage.json`, then run `harness check` on a fresh clone.
+1. Fill in the TODOs in `factory/FACTORY.md` and `factory/README.md`.
+2. Do the submitted run: new room, new result repository, one dispatch per stage.
+3. Export `room.json` and `usage.json`, then run `harness check` on a fresh clone.
 
 ## Tested and not tested on Arch
 
 Tested on 2026-12-20 in a clean Arch container (Python 3.14.10, Node 26.15.1, npm 12.2.3):
 
-- Package names and the npm command above; OpenCode and Claude Code start.
+- Package names and the npm command above; OpenCode starts.
 - `setup-workspace.sh`, including its refusals, and the harness command line.
 - Chromium through Playwright.
 - The unpacked Band 0.6.3 AppImage: its desktop app, command and background service start.
 - `create-seats.sh --dry-run`: Band starts both runtimes for all four seats.
 
 Not tested on Arch: harness runs that use Docker, the AppImage started directly through FUSE, Band and
-Claude sign-in, creating real seats, messages between seats, and a real desktop session.
+OpenCode sign-in, creating real seats, messages between seats, and a real desktop session.
 
 ## Left out of this repository
 

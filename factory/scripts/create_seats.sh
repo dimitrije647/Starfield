@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Creates the four factory seats in Band from the mandates in factory/mandates/.
-# It sends no message and starts no stage. Run it only after signing in to Band and
-# Claude Code (and OpenCode Go, if the mandates use it).
+# It sends no message and starts no stage. Run it only after signing in to Band and to
+# every harness the mandates name (OpenCode Go for the current mandates; Claude Code
+# only if a mandate names it).
 # Usage: factory/scripts/create_seats.sh [--dry-run] [--prefix <handle-prefix>] <result-repo>
 #   --dry-run         print the create commands; pass --dry-run to Band, create nothing
 #   --prefix <p>      prepend <p> to each seat's session and @handle only; display names

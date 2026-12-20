@@ -1,7 +1,7 @@
 # <TEAM NAME> — Starfield × BAND: Dark Factory
 
 - **Team:** TODO (team name and members)
-- **Track:** TODO (e.g. `exposure`)
+- **Track:** `exposure`
 - **Entry:** a factory of coding-agent seats that built the service in `stage-1/`
   through `stage-N/`.
 
@@ -28,8 +28,3 @@ The result repository contains only what is listed above.
 
 Follow `stage-1/RUN.md` to build and run the service in a clean container. Each later
 stage folder builds the same way.
-
-## TODO
-
-- TODO: fill in the team and track above.
-- TODO: replace every remaining placeholder after the final run.
