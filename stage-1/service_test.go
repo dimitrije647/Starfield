@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -676,7 +677,7 @@ func TestChangesAndWeights(t *testing.T) {
 	}
 }
 
-func TestPlansPolicyAndReplay(t *testing.T) {
+func TestPlansImprovedAndReplay(t *testing.T) {
 	ts := startServer(t, t.TempDir())
 	defer ts.stop()
 	ts.reset(fixtureReset)
@@ -689,11 +690,13 @@ func TestPlansPolicyAndReplay(t *testing.T) {
 		`{"advisory_id":"A2","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"1.5.0"}],"severity":90,"likelihood":10,"day":1}`, 201)
 	ts.expect("POST", "/deployments/d1/scans", "scanner", "s1", `{"day":2,"packages":[{"package":"libz","version":"1.0.0"}]}`, 200)
 
-	// A2 has higher weight (criticality 3 * severity 90), target 1.5.0 (oldest > 1.0.0 outside A2)
+	// A2 alone has higher today weight (3*90 > 3*75), but 1.5.0 closes only
+	// A2 while 2.0.0 closes both A1 and A2. The improved planner maximizes
+	// total closed weight for the pair and picks 2.0.0.
 	plan := ts.expect("POST", "/plans", "ops", "p1", `{"day":7,"slots":1}`, 201)
 	pm := decodeMap(t, plan)["plan"].(map[string]interface{})
 	ups := pm["upgrades"].([]interface{})
-	want := map[string]interface{}{"deployment_id": "d1", "package": "libz", "version": "1.5.0"}
+	want := map[string]interface{}{"deployment_id": "d1", "package": "libz", "version": "2.0.0"}
 	if len(ups) != 1 || !reflect.DeepEqual(ups[0], want) {
 		t.Fatalf("plan wrong: %s", plan)
 	}
@@ -905,42 +908,67 @@ func TestIntegerOverflowBoundAndExactArithmetic(t *testing.T) {
 	ts.expect("POST", "/advisories", "feed", "a0",
 		`{"advisory_id":"A0","package":"pkg","ranges":[{"introduced":"0.0.0","fixed":null}],"severity":50,"likelihood":10,"day":0}`, 201)
 
-	bad := int64(maxSafeInteger) + 1
+	// Days above the int64 fix-by bound are refused; values beyond int64 do not parse.
+	bad := int64(maxDay) + 1
 	badS := fmt.Sprintf("%d", bad)
-	ts.expect("POST", "/releases", "feed", "b1",
-		fmt.Sprintf(`{"package":"libz","version":"1.0.0","day":%s}`, badS), 422)
-	ts.expect("POST", "/advisories", "feed", "b2",
-		fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":null,"fixed":null}],"severity":50,"likelihood":10,"day":%s}`, badS), 422)
-	ts.expect("POST", "/deployments/d1/scans", "scanner", "b3",
-		fmt.Sprintf(`{"day":%s,"packages":[]}`, badS), 422)
-	ts.expect("POST", "/deployments/d1/changes", "ops", "b4",
-		fmt.Sprintf(`{"day":%s,"criticality":2}`, badS), 422)
-	ts.expect("POST", "/advisories/A0/exploited", "feed", "b5",
-		fmt.Sprintf(`{"day":%s}`, badS), 422)
-	ts.expect("POST", "/tokens", "ops", "b6",
-		fmt.Sprintf(`{"role":"feed","token":"x","day":%s}`, badS), 422)
-	ts.expect("POST", "/plans", "ops", "b7",
-		fmt.Sprintf(`{"day":%s,"slots":1}`, badS), 422)
+	for _, ds := range []string{badS, "9223372036854775807", "9223372036854775808", "-1", "1.0", `"1"`} {
+		ts.expect("POST", "/releases", "feed", "b1-"+ds,
+			fmt.Sprintf(`{"package":"libz","version":"1.0.0","day":%s}`, ds), 422)
+		ts.expect("POST", "/advisories", "feed", "b2-"+ds,
+			fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":null,"fixed":null}],"severity":50,"likelihood":10,"day":%s}`, ds), 422)
+		ts.expect("POST", "/deployments/d1/scans", "scanner", "b3-"+ds,
+			fmt.Sprintf(`{"day":%s,"packages":[]}`, ds), 422)
+		ts.expect("POST", "/deployments/d1/changes", "ops", "b4-"+ds,
+			fmt.Sprintf(`{"day":%s,"criticality":2}`, ds), 422)
+		ts.expect("POST", "/advisories/A0/exploited", "feed", "b5-"+ds,
+			fmt.Sprintf(`{"day":%s}`, ds), 422)
+		ts.expect("POST", "/tokens", "ops", "b6-"+ds,
+			fmt.Sprintf(`{"role":"feed","token":"x","day":%s}`, ds), 422)
+		ts.expect("POST", "/plans", "ops", "b7-"+ds,
+			fmt.Sprintf(`{"day":%s,"slots":1}`, ds), 422)
+	}
 
-	// largest accepted day must not wrap fix_by or weights
-	maxS := fmt.Sprintf("%d", int64(maxSafeInteger))
+	// Days above the old undocumented 2^53 cap are accepted and exact.
+	capS := fmt.Sprintf("%d", int64(1)<<53)
+	capPlusS := fmt.Sprintf("%d", int64(1)<<53+1)
+	ts.expect("POST", "/releases", "feed", "large1",
+		fmt.Sprintf(`{"package":"big","version":"1.0.0","day":%s}`, capS), 201)
+	ts.expect("POST", "/releases", "feed", "large2",
+		fmt.Sprintf(`{"package":"big","version":"2.0.0","day":%s}`, capPlusS), 201)
+	largeSum := ts.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Contains(largeSum, []byte(fmt.Sprintf(`"day":%d`, int64(1)<<53+1))) {
+		t.Fatalf("large day not exact: %s", largeSum)
+	}
+
+	// Largest accepted day must not wrap fix_by or weights. The low-severity
+	// advisory uses the +180 band, which reaches exactly MaxInt64.
+	maxS := fmt.Sprintf("%d", int64(maxDay))
 	ts.expect("POST", "/releases", "feed", "m1",
 		fmt.Sprintf(`{"package":"libz","version":"1.0.0","day":%s}`, maxS), 201)
 	ts.expect("POST", "/releases", "feed", "m2",
 		fmt.Sprintf(`{"package":"libz","version":"2.0.0","day":%s}`, maxS), 201)
 	ts.expect("POST", "/advisories", "feed", "m3",
-		fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"2.0.0"}],"severity":90,"likelihood":10,"day":%s}`, maxS), 201)
+		fmt.Sprintf(`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"2.0.0"}],"severity":39,"likelihood":10,"day":%s}`, maxS), 201)
 	ts.expect("POST", "/deployments/d1/scans", "scanner", "m4",
 		fmt.Sprintf(`{"day":%s,"packages":[{"package":"libz","version":"1.0.0"}]}`, maxS), 200)
 	expBody := ts.expect("GET", "/exposures", "ops", "", "", 200)
-	wantFix := fmt.Sprintf(`"fix_by":%d`, int64(maxSafeInteger)+7)
-	wantOpen := fmt.Sprintf(`"opened_day":%d`, int64(maxSafeInteger))
+	wantFix := fmt.Sprintf(`"fix_by":%d`, int64(maxDay)+180)
+	wantOpen := fmt.Sprintf(`"opened_day":%d`, int64(maxDay))
 	if !bytes.Contains(expBody, []byte(wantFix)) || !bytes.Contains(expBody, []byte(wantOpen)) {
 		t.Fatalf("overflowed exposure fields: %s", expBody)
 	}
 	sum := ts.expect("GET", "/summary", "ops", "", "", 200)
-	if !bytes.Contains(sum, []byte(`"risk":270`)) {
+	// risk = criticality 3 * severity 39 = 117, not overdue yet on opened day
+	if !bytes.Contains(sum, []byte(`"risk":117`)) {
 		t.Fatalf("unexpected summary risk: %s", sum)
+	}
+
+	// fixBy boundaries stay exact at the top of the accepted day range.
+	if got := fixBy(0, int(maxDay)); got != int(int64(maxDay)+180) {
+		t.Fatalf("fixBy at maxDay = %d", got)
+	}
+	if got := fixBy(95, int(maxDay)); got != int(int64(maxDay)+7) {
+		t.Fatalf("fixBy(95, maxDay) = %d", got)
 	}
 
 	// maximum single-exposure weight at full volume still fits int64
@@ -1199,15 +1227,20 @@ func TestJSONCatchAllErrors(t *testing.T) {
 	}
 }
 
-func TestQueryIntegerLeadingZeros(t *testing.T) {
-	good := map[string]int64{"0": 0, "1": 1, "100": 100, "500": 500, "9007199254740992": 9007199254740992}
+func TestQueryIntegerSyntax(t *testing.T) {
+	good := map[string]int64{
+		"0": 0, "1": 1, "100": 100, "500": 500,
+		"9007199254740992":    9007199254740992,
+		"9007199254740993":    9007199254740993,
+		"9223372036854775807": 9223372036854775807,
+	}
 	for s, want := range good {
 		got, ok := parseStrictInt(s)
 		if !ok || got != want {
 			t.Errorf("parseStrictInt(%q)=(%d,%v) want (%d,true)", s, got, ok, want)
 		}
 	}
-	for _, s := range []string{"", "01", "00", "007", "+1", "-1", "1.0", "1 ", "abc", "9007199254740993"} {
+	for _, s := range []string{"", "01", "00", "007", "+1", "-1", "1.0", "1 ", " 1", "1e2", "abc", "9223372036854775808"} {
 		if v, ok := parseStrictInt(s); ok {
 			t.Errorf("parseStrictInt(%q)=%d true, want false", s, v)
 		}
@@ -1215,7 +1248,774 @@ func TestQueryIntegerLeadingZeros(t *testing.T) {
 	ts := startServer(t, t.TempDir())
 	defer ts.stop()
 	ts.reset(fixtureReset)
-	ts.expect("GET", "/exposures?limit=01", "ops", "", "", 422)
-	ts.expect("GET", "/exposures?limit=001", "ops", "", "", 422)
+	for _, q := range []string{"limit=01", "limit=001", "limit=+1", "limit=1.0", "limit=1e2", "limit=%201", "limit=9007199254740993", "limit=9223372036854775808"} {
+		ts.expect("GET", "/exposures?"+q, "ops", "", "", 422)
+	}
 	ts.expect("GET", "/exposures?limit=1", "ops", "", "", 200)
+	ts.expect("GET", "/exposures?limit=500", "ops", "", "", 200)
+}
+
+func TestResetUniquenessNamespaces(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+
+	// Within each namespace duplicates are invalid.
+	dups := []string{
+		`{"teams":[{"team_id":"t1","token":"a"},{"team_id":"t1","token":"b"}],"deployments":[],"feed_token":"f","scanner_token":"s","ops_token":"o"}`,
+		`{"teams":[{"team_id":"t1","token":"a"}],"deployments":[{"deployment_id":"d1","team_id":"t1","criticality":3,"windows":[0]},{"deployment_id":"d1","team_id":"t1","criticality":3,"windows":[1]}],"feed_token":"f","scanner_token":"s","ops_token":"o"}`,
+		`{"teams":[{"team_id":"t1","token":"dup"},{"team_id":"t2","token":"dup"}],"deployments":[],"feed_token":"f","scanner_token":"s","ops_token":"o"}`,
+		`{"teams":[{"team_id":"t1","token":"f"}],"deployments":[],"feed_token":"f","scanner_token":"s","ops_token":"o"}`,
+		`{"teams":[{"team_id":"t1","token":"a"}],"deployments":[],"feed_token":"f","scanner_token":"f","ops_token":"o"}`,
+		`{"teams":[{"team_id":"t1","token":"a"}],"deployments":[],"feed_token":"f","scanner_token":"s","ops_token":"s"}`,
+	}
+	for i, body := range dups {
+		st, resp := ts.req("POST", "/_test/reset", "", "", body)
+		if st != 422 || errorCode(t, resp) != "validation_failed" {
+			t.Fatalf("duplicate case %d: status %d body %s", i, st, resp)
+		}
+	}
+
+	// Ids and tokens occupy separate namespaces: a team id may equal a
+	// deployment id and a token may equal an id.
+	cross := `{
+      "teams":[{"team_id":"same","token":"same"}],
+      "deployments":[{"deployment_id":"same","team_id":"same","criticality":3,"windows":[0]}],
+      "feed_token":"feed-token","scanner_token":"scanner-token","ops_token":"ops-token"}`
+	ts.expect("POST", "/_test/reset", "", "", cross, 204)
+	dep := decodeMap(t, ts.expect("GET", "/deployments/same", "same", "", "", 200))["deployment"].(map[string]interface{})
+	if dep["deployment_id"] != "same" || dep["team_id"] != "same" {
+		t.Fatalf("cross-namespace reset lost state: %v", dep)
+	}
+}
+
+func TestQueryCombinedValidationOrder(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+
+	// Request validation (limit/after syntax) runs before state checks on
+	// deployment_id, matching §4's order (validation before "state the request
+	// needs"), regardless of whether deployment_id is unknown or another team's.
+	for _, q := range []string{
+		"deployment_id=nope&limit=0",
+		"deployment_id=nope&limit=abc",
+		"deployment_id=nope&after=bad",
+		"deployment_id=d2&limit=0",
+		"deployment_id=d2&after=a/b/c",
+		"after=bad&limit=501",
+	} {
+		ts.expect("GET", "/exposures?"+q, "ops", "", "", 422)
+	}
+	ts.expect("GET", "/exposures?deployment_id=nope&limit=0", "team1", "", "", 422)
+	ts.expect("GET", "/exposures?deployment_id=d2&limit=0", "team1", "", "", 422)
+	// With syntactically valid parameters, state checks decide.
+	ts.expect("GET", "/exposures?deployment_id=d2&limit=1", "team1", "", "", 404)
+	ts.expect("GET", "/exposures?deployment_id=nope&limit=1", "ops", "", "", 404)
+	ts.expect("GET", "/exposures?deployment_id=d1&limit=1", "team1", "", "", 200)
+}
+
+func TestImportNullArrayElementsRejected(t *testing.T) {
+	ts := startServer(t, t.TempDir())
+	defer ts.stop()
+	ts.reset(fixtureReset)
+	ts.expect("POST", "/releases", "feed", "r1", `{"package":"libz","version":"1.0.0","day":0}`, 201)
+	ts.expect("POST", "/releases", "feed", "r2", `{"package":"libz","version":"2.0.0","day":0}`, 201)
+	ts.expect("POST", "/advisories", "feed", "a1",
+		`{"advisory_id":"A1","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"2.0.0"}],"severity":50,"likelihood":10,"day":1}`, 201)
+	ts.expect("POST", "/deployments/d1/scans", "scanner", "s1", `{"day":2,"packages":[{"package":"libz","version":"1.0.0"}]}`, 200)
+	ts.expect("POST", "/plans", "ops", "p1", `{"day":3,"slots":1}`, 201)
+	doc := ts.expect("GET", "/_test/export", "", "", "", 200)
+
+	ts2 := startServer(t, t.TempDir())
+	defer ts2.stop()
+	ts2.reset(fixtureReset)
+	base := ts2.expect("GET", "/summary", "ops", "", "", 200)
+
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &outer); err != nil {
+		t.Fatal(err)
+	}
+	var content map[string]json.RawMessage
+	if err := json.Unmarshal(outer["content"], &content); err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{"teams", "deployments", "releases", "advisories", "exposures", "plans", "idempotency"}
+	for _, field := range fields {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(content[field], &arr); err != nil {
+			t.Fatal(err)
+		}
+		if len(arr) == 0 {
+			t.Fatalf("export has empty %s array", field)
+		}
+		arr[0] = json.RawMessage(`null`)
+		badArr, err := json.Marshal(arr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badContent := make(map[string]json.RawMessage, len(content))
+		for k, v := range content {
+			badContent[k] = v
+		}
+		badContent[field] = badArr
+		badBytes, err := json.Marshal(badContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := contentChecksum(badBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badDoc, err := json.Marshal(map[string]json.RawMessage{
+			"format":   outer["format"],
+			"checksum": json.RawMessage(`"` + sum + `"`),
+			"content":  badBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, resp := ts2.req("POST", "/_test/import", "", "", string(badDoc))
+		if st != 422 || errorCode(t, resp) != "validation_failed" {
+			t.Fatalf("null %s[0]: status %d body %s", field, st, resp)
+		}
+	}
+	after := ts2.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Equal(base, after) {
+		t.Fatalf("rejected import changed state: %s vs %s", base, after)
+	}
+
+	// Direct validator must also reject nil pointer elements without panicking.
+	if err := validateSnapshot(&snapshotContent{}); err == nil {
+		t.Fatal("empty snapshot accepted")
+	}
+	// Minimal snapshot with nil pointer array elements, constructed in Go.
+	validBase := func() *snapshotContent {
+		return &snapshotContent{
+			Teams:        []teamSnapshot{{TeamID: "t1", Token: "tok1"}},
+			FeedToken:    "f",
+			ScannerToken: "s",
+			OpsToken:     "o",
+			TokensHeld:   []string{"f", "s", "o", "tok1"},
+			Deployments:  []*Deployment{},
+			Releases:     []releaseSnapshot{},
+			Advisories:   []*Advisory{},
+			Exposures:    []*Exposure{},
+			Plans:        []*Plan{},
+			Idempotency:  []*idempotencyRecord{},
+			HighestDay:   0,
+		}
+	}
+	checks := []func(*snapshotContent){
+		func(s *snapshotContent) { s.Deployments = []*Deployment{nil} },
+		func(s *snapshotContent) { s.Advisories = []*Advisory{nil} },
+		func(s *snapshotContent) { s.Exposures = []*Exposure{nil} },
+		func(s *snapshotContent) { s.Plans = []*Plan{nil} },
+		func(s *snapshotContent) { s.Idempotency = []*idempotencyRecord{nil} },
+	}
+	for i, mutate := range checks {
+		s := validBase()
+		mutate(s)
+		if err := validateSnapshot(s); err == nil {
+			t.Fatalf("nil element case %d accepted", i)
+		}
+	}
+	if err := validateSnapshot(validBase()); err != nil {
+		t.Fatalf("valid base snapshot rejected: %v", err)
+	}
+}
+
+func TestReplayTornFinalLineAtEveryOffset(t *testing.T) {
+	dir := t.TempDir()
+	ts := startServer(t, dir)
+	ts.reset(fixtureReset)
+	ts.expect("POST", "/releases", "feed", "r1", `{"package":"libz","version":"1.0.0","day":1}`, 201)
+	ts.expect("POST", "/releases", "feed", "r2", `{"package":"libz","version":"2.0.0","day":2}`, 201)
+	ts.stop()
+
+	logPath := filepath.Join(dir, logFileName)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	// Drop the trailing empty element after the final newline.
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) < 3 {
+		t.Fatalf("expected reset + two release lines, got %d", len(lines))
+	}
+	prefix := strings.Join(lines[:len(lines)-1], "")
+	lastLine := strings.TrimSuffix(lines[len(lines)-1], "\n")
+	for cut := 0; cut <= len(lastLine); cut++ {
+		cutDir := filepath.Join(t.TempDir(), "cut")
+		if err := os.MkdirAll(cutDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cutDir, logFileName), []byte(prefix+lastLine[:cut]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewState(cutDir)
+		if err != nil {
+			t.Fatalf("cut %d/%d: NewState: %v", cut, len(lastLine), err)
+		}
+		if st.highestDay != 1 {
+			t.Fatalf("cut %d: highestDay=%d want 1", cut, st.highestDay)
+		}
+		if _, ok := st.releases["libz"]["2.0.0"]; ok {
+			t.Fatalf("cut %d: torn final record was applied", cut)
+		}
+		if _, ok := st.releases["libz"]["1.0.0"]; !ok {
+			t.Fatalf("cut %d: committed record lost", cut)
+		}
+		if _, ok := st.idempotency["feed\x00r1"]; !ok {
+			t.Fatalf("cut %d: committed idempotency record lost", cut)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("cut %d: Close: %v", cut, err)
+		}
+	}
+}
+
+func TestReplaySemanticallyInvalidLastLineTruncated(t *testing.T) {
+	dir := t.TempDir()
+	ts := startServer(t, dir)
+	ts.reset(fixtureReset)
+	ts.expect("POST", "/releases", "feed", "r1", `{"package":"libz","version":"1.0.0","day":1}`, 201)
+	before := ts.expect("GET", "/summary", "ops", "", "", 200)
+	ts.stop()
+
+	logPath := filepath.Join(dir, logFileName)
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Complete JSON that would panic a naive apply (unknown deployment scan).
+	if _, err := f.WriteString(`{"type":"scan","data":{"deployment_id":"nope","day":0,"packages":[]}}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	ts2 := startServer(t, dir)
+	defer ts2.stop()
+	after := ts2.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("state changed after invalid last line: %s vs %s", before, after)
+	}
+	// Truncation left a clean tail: a new write and restart still work.
+	ts2.expect("POST", "/releases", "feed", "r2", `{"package":"libz","version":"2.0.0","day":2}`, 201)
+}
+
+func TestPlannerClosesAllAdvisoriesForPair(t *testing.T) {
+	st := newTestState()
+	st.applyRelease("libz", "1.0.0", 0)
+	st.applyRelease("libz", "1.5.0", 0)
+	st.applyRelease("libz", "2.0.0", 0)
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A1", Package: "libz",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 75, PublishedDay: 0,
+	})
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A2", Package: "libz",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("1.5.0")}},
+		Severity: 90, PublishedDay: 0,
+	})
+	st.applyScan("d1", 0, []PackageVersion{{"libz", "1.0.0"}})
+
+	// 1.5.0 closes only A2; 2.0.0 closes both A1 and A2.
+	got := st.computePlan(7, 1)
+	want := []Upgrade{{"d1", "libz", "2.0.0"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("computePlan = %v want %v", got, want)
+	}
+}
+
+func TestPlannerRanksByTotalWeightClosed(t *testing.T) {
+	st := newTestState()
+	st.deployments["d1"].Criticality = 1
+	st.deployments["d2"].Criticality = 1
+	for _, pkg := range []string{"liba", "libb"} {
+		st.applyRelease(pkg, "1.0.0", 0)
+		st.applyRelease(pkg, "2.0.0", 0)
+	}
+	// d1/liba closes two 50-weight advisories = 100 total.
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A1", Package: "liba",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, PublishedDay: 0,
+	})
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A2", Package: "liba",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, PublishedDay: 0,
+	})
+	// d2/libb closes one 75-weight advisory.
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "B1", Package: "libb",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 75, PublishedDay: 0,
+	})
+	st.applyScan("d1", 0, []PackageVersion{{"liba", "1.0.0"}})
+	st.applyScan("d2", 0, []PackageVersion{{"libb", "1.0.0"}})
+
+	got := st.computePlan(7, 1)
+	want := []Upgrade{{"d1", "liba", "2.0.0"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("computePlan = %v want %v", got, want)
+	}
+}
+
+func TestPlannerPrioritizesFutureRisk(t *testing.T) {
+	// Higher exploitation likelihood ranks ahead when current weights tie.
+	st := newTestState()
+	st.deployments["d1"].Criticality = 1
+	st.deployments["d2"].Criticality = 1
+	for _, pkg := range []string{"liba", "libb"} {
+		st.applyRelease(pkg, "1.0.0", 0)
+		st.applyRelease(pkg, "2.0.0", 0)
+	}
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A1", Package: "liba",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, Likelihood: 900, PublishedDay: 0,
+	})
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "B1", Package: "libb",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, Likelihood: 0, PublishedDay: 0,
+	})
+	st.applyScan("d1", 0, []PackageVersion{{"liba", "1.0.0"}})
+	st.applyScan("d2", 0, []PackageVersion{{"libb", "1.0.0"}})
+	got := st.computePlan(7, 1)
+	want := []Upgrade{{"d1", "liba", "2.0.0"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("likelihood ranking: computePlan = %v want %v", got, want)
+	}
+
+	// An exposure close to fix_by ranks ahead of an otherwise equal one
+	// whose fix_by is far away.
+	st = newTestState()
+	st.deployments["d1"].Criticality = 1
+	st.deployments["d2"].Criticality = 1
+	for _, pkg := range []string{"liba", "libb"} {
+		st.applyRelease(pkg, "1.0.0", 0)
+		st.applyRelease(pkg, "2.0.0", 0)
+	}
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "A1", Package: "liba",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, PublishedDay: 0,
+	})
+	st.applyAdvisory(&Advisory{
+		AdvisoryID: "B1", Package: "libb",
+		Ranges:   []Range{{strPtr("1.0.0"), strPtr("2.0.0")}},
+		Severity: 50, PublishedDay: 40,
+	})
+	st.applyScan("d1", 0, []PackageVersion{{"liba", "1.0.0"}})
+	st.applyScan("d2", 40, []PackageVersion{{"libb", "1.0.0"}})
+	// day 84: A1 fix_by 90 (6 days left, inside ramp); B1 fix_by 130 (46 left).
+	got = st.computePlan(84, 1)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fix_by ranking: computePlan = %v want %v", got, want)
+	}
+}
+
+func TestPlannerRules3And4Randomized(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261221))
+	allVersions := []string{"1.0.0", "1.1.0", "1.2.0", "2.0.0", "2.5.0", "3.0.0"}
+	for iter := 0; iter < 120; iter++ {
+		st := newTestState()
+		day := rng.Intn(28)
+		slots := rng.Intn(6)
+		for _, id := range []string{"d1", "d2"} {
+			dep := st.deployments[id]
+			dep.Criticality = 1 + rng.Intn(5)
+			dep.Windows = []int{day % 7}
+			if rng.Intn(3) == 0 {
+				dep.Windows = append(dep.Windows, (day+1)%7)
+			}
+		}
+		pkgs := []string{"liba", "libb", "libc"}
+		for _, pkg := range pkgs {
+			for _, v := range allVersions {
+				if rng.Intn(2) == 0 {
+					st.applyRelease(pkg, v, 0)
+				}
+			}
+		}
+		advCount := 1 + rng.Intn(6)
+		for i := 0; i < advCount; i++ {
+			pkg := pkgs[rng.Intn(len(pkgs))]
+			intro := allVersions[rng.Intn(len(allVersions))]
+			fixed := allVersions[rng.Intn(len(allVersions))]
+			if compareVersions(intro, fixed) >= 0 {
+				fixed = ""
+			}
+			var ranges []Range
+			if fixed == "" {
+				ranges = []Range{{strPtr(intro), nil}}
+			} else {
+				ranges = []Range{{strPtr(intro), strPtr(fixed)}}
+			}
+			if i == advCount-1 && fixed != "" && rng.Intn(2) == 0 {
+				ranges = []Range{{nil, strPtr(fixed)}}
+			}
+			st.applyAdvisory(&Advisory{
+				AdvisoryID: fmt.Sprintf("A%d", i), Package: pkg,
+				Ranges: ranges, Severity: rng.Intn(101),
+				Likelihood: rng.Intn(1001), PublishedDay: 0,
+				ExploitedDay: func() *int {
+					if rng.Intn(4) == 0 {
+						d := rng.Intn(day + 1)
+						return &d
+					}
+					return nil
+				}(),
+			})
+		}
+		for _, id := range []string{"d1", "d2"} {
+			var running []PackageVersion
+			for _, pkg := range pkgs {
+				if rng.Intn(2) == 0 {
+					continue
+				}
+				// pick a released version of pkg, if any
+				var released []string
+				for _, v := range allVersions {
+					if _, ok := st.releases[pkg][v]; ok {
+						released = append(released, v)
+					}
+				}
+				if len(released) == 0 {
+					continue
+				}
+				running = append(running, PackageVersion{pkg, released[rng.Intn(len(released))]})
+			}
+			st.applyScan(id, 0, running)
+		}
+		plan := st.computePlan(day, slots)
+		plan2 := st.computePlan(day, slots)
+		if !reflect.DeepEqual(plan, plan2) {
+			t.Fatalf("iter %d: nondeterministic plan %v vs %v", iter, plan, plan2)
+		}
+		validatePlanRules(t, st, day, slots, plan)
+	}
+}
+
+// validatePlanRules checks §1 rules 3 and 4 for a plan against st.
+func validatePlanRules(t *testing.T, st *State, day, slots int, plan []Upgrade) {
+	t.Helper()
+	if len(plan) > slots {
+		t.Fatalf("plan has %d upgrades > %d slots", len(plan), slots)
+	}
+	done := map[string]bool{}
+	runningByDep := map[string]map[string]version{}
+	for id, dep := range st.deployments {
+		pm := map[string]version{}
+		for _, p := range dep.Packages {
+			pm[p.Package] = parseVersion(p.Version)
+		}
+		runningByDep[id] = pm
+	}
+	for _, u := range plan {
+		dep := st.deployments[u.DeploymentID]
+		if dep == nil {
+			t.Fatalf("unknown deployment %q", u.DeploymentID)
+		}
+		if !windowIncludes(dep.Windows, day) {
+			t.Fatalf("%s outside windows on day %d", u.DeploymentID, day)
+		}
+		run, ok := runningByDep[u.DeploymentID][u.Package]
+		if !ok {
+			t.Fatalf("%s does not run %s", u.DeploymentID, u.Package)
+		}
+		if _, ok := st.releases[u.Package][u.Version]; !ok {
+			t.Fatalf("%s %s not released", u.Package, u.Version)
+		}
+		if compareParsed(parseVersion(u.Version), run) <= 0 {
+			t.Fatalf("%s %s not newer than running version", u.Package, u.Version)
+		}
+		key := u.DeploymentID + "\x00" + u.Package
+		if done[key] {
+			t.Fatalf("%s %s upgraded twice", u.DeploymentID, u.Package)
+		}
+		done[key] = true
+	}
+	if len(plan) >= slots {
+		return
+	}
+	// Rule 4: no unselected (dep, pkg) with a windowed open exposure has any
+	// released version that would close one of its open exposures.
+	for _, e := range st.sortedExposureEntries() {
+		ex, dep, adv := e.ex, e.dep, e.adv
+		if dep == nil || adv == nil || !windowIncludes(dep.Windows, day) {
+			continue
+		}
+		if done[ex.DeploymentID+"\x00"+ex.Package] {
+			continue
+		}
+		run, ok := runningByDep[ex.DeploymentID][ex.Package]
+		if !ok {
+			continue
+		}
+		for ver := range st.releases[ex.Package] {
+			if compareParsed(parseVersion(ver), run) > 0 && !adv.containsVersion(ver) {
+				t.Fatalf("rule 4: under-full plan with closable %s/%s (exposure %s)",
+					ex.DeploymentID, ex.Package, ex.AdvisoryID)
+			}
+		}
+	}
+}
+
+func TestMaxVolumePerformance(t *testing.T) {
+	if testing.Short() {
+		t.Skip("max-volume performance test skipped in -short mode")
+	}
+	dir := t.TempDir()
+	ts := startServer(t, dir)
+	defer ts.stop()
+
+	timedOn := func(srv *testServer, limit time.Duration, method, path, token, key, body string, want int) []byte {
+		t.Helper()
+		start := time.Now()
+		status, resp := srv.req(method, path, token, key, body)
+		elapsed := time.Since(start)
+		if status != want {
+			t.Fatalf("%s %s: status %d want %d body=%s", method, path, status, want, resp)
+		}
+		if elapsed >= limit {
+			t.Fatalf("%s %s took %v (limit %v)", method, path, elapsed, limit)
+		}
+		return resp
+	}
+	timed := func(limit time.Duration, method, path, token, key, body string, want int) []byte {
+		t.Helper()
+		return timedOn(ts, limit, method, path, token, key, body, want)
+	}
+
+	const (
+		teamsN       = 20
+		depsN        = 300
+		packagesN    = 100
+		releasesEach = 30
+		advisoriesPk = 6
+		packagesDep  = 30
+	)
+	teams := make([]map[string]interface{}, teamsN)
+	for i := range teams {
+		teams[i] = map[string]interface{}{
+			"team_id": fmt.Sprintf("t%02d", i), "token": fmt.Sprintf("team-token-%02d", i),
+		}
+	}
+	deployments := make([]map[string]interface{}, depsN)
+	for i := range deployments {
+		deployments[i] = map[string]interface{}{
+			"deployment_id": fmt.Sprintf("d%03d", i),
+			"team_id":       fmt.Sprintf("t%02d", i%teamsN),
+			"criticality":   1 + (i % 5),
+			"windows":       []int{0, 4},
+		}
+	}
+	resetBody := map[string]interface{}{
+		"teams": teams, "deployments": deployments,
+		"feed_token": "feed", "scanner_token": "scanner", "ops_token": "ops",
+	}
+	rb, _ := json.Marshal(resetBody)
+	timed(10*time.Second, "POST", "/_test/reset", "", "", string(rb), 204)
+
+	keySeq := 0
+	nextKey := func() string {
+		keySeq++
+		return fmt.Sprintf("vol-%d", keySeq)
+	}
+	packages := make([]string, packagesN)
+	versions := make([]string, releasesEach)
+	for i := range packages {
+		packages[i] = fmt.Sprintf("pkg%03d", i)
+	}
+	for v := range versions {
+		versions[v] = fmt.Sprintf("1.%d.0", v)
+	}
+	for _, pkg := range packages {
+		for _, ver := range versions {
+			body := fmt.Sprintf(`{"package":%q,"version":%q,"day":0}`, pkg, ver)
+			timed(time.Second, "POST", "/releases", "feed", nextKey(), body, 201)
+		}
+	}
+	severities := make(map[string][]int, packagesN)
+	advNum := 0
+	for pi, pkg := range packages {
+		for j := 0; j < advisoriesPk; j++ {
+			advNum++
+			sev := (pi*7 + j*13) % 101
+			lik := (pi*17 + j*29) % 1001
+			severities[pkg] = append(severities[pkg], sev)
+			body := fmt.Sprintf(`{"advisory_id":"ADV-%04d","package":%q,"ranges":[{"introduced":"1.0.0","fixed":"1.2.0"}],"severity":%d,"likelihood":%d,"day":0}`,
+				advNum, pkg, sev, lik)
+			timed(time.Second, "POST", "/advisories", "feed", nextKey(), body, 201)
+		}
+	}
+	var expectedRisk int64
+	runs := make(map[string][]string, depsN)
+	for i, dep := range deployments {
+		did := dep["deployment_id"].(string)
+		running := make([]string, packagesDep)
+		for j := range running {
+			running[j] = packages[(i+j)%packagesN]
+		}
+		runs[did] = running
+		pkgs := make([]map[string]string, packagesDep)
+		for j, pkg := range running {
+			pkgs[j] = map[string]string{"package": pkg, "version": "1.0.0"}
+		}
+		body, _ := json.Marshal(map[string]interface{}{"day": 0, "packages": pkgs})
+		timed(time.Second, "POST", "/deployments/"+did+"/scans", "scanner", nextKey(), string(body), 200)
+		var sumSev int64
+		for _, pkg := range running {
+			for _, s := range severities[pkg] {
+				sumSev += int64(s)
+			}
+		}
+		expectedRisk += int64(dep["criticality"].(int)) * sumSev
+	}
+
+	sumBody := timed(time.Second, "GET", "/summary", "ops", "", "", 200)
+	sum := decodeMap(t, sumBody)
+	if sum["day"].(float64) != 0 || sum["open_exposures"].(float64) != 54000 ||
+		sum["overdue"].(float64) != 0 || sum["exploited_open"].(float64) != 0 ||
+		int64(sum["risk"].(float64)) != expectedRisk {
+		t.Fatalf("unexpected day0 summary: %s (want risk %d)", sumBody, expectedRisk)
+	}
+
+	// Page through all 54,000 exposures at limit=500; every page under 1s.
+	after := ""
+	previous := ""
+	totalPages, totalRows := 0, 0
+	var firstPage []byte
+	for {
+		path := "/exposures?limit=500"
+		if after != "" {
+			path += "&after=" + after
+		}
+		body := timed(time.Second, "GET", path, "ops", "", "", 200)
+		if firstPage == nil {
+			firstPage = append([]byte(nil), body...)
+		}
+		page := decodeMap(t, body)
+		rows := page["exposures"].([]interface{})
+		totalPages++
+		totalRows += len(rows)
+		for _, row := range rows {
+			e := row.(map[string]interface{})
+			pair := e["deployment_id"].(string) + "/" + e["advisory_id"].(string)
+			if previous != "" && pair <= previous {
+				t.Fatalf("exposures out of order: %s after %s", pair, previous)
+			}
+			previous = pair
+		}
+		if !page["has_more"].(bool) {
+			break
+		}
+		if len(rows) == 0 {
+			t.Fatal("has_more true with empty page")
+		}
+		last := rows[len(rows)-1].(map[string]interface{})
+		after = last["deployment_id"].(string) + "/" + last["advisory_id"].(string)
+	}
+	if totalRows != 54000 || totalPages < 2 {
+		t.Fatalf("paged %d rows in %d pages", totalRows, totalPages)
+	}
+
+	// Plan at day 0 with 1000 slots.
+	planBody := `{"day":0,"slots":1000}`
+	plan0 := timed(time.Second, "POST", "/plans", "ops", "vol-plan-0", planBody, 201)
+	pm := decodeMap(t, plan0)["plan"].(map[string]interface{})
+	upgrades := pm["upgrades"].([]interface{})
+	if len(upgrades) != 1000 {
+		t.Fatalf("day0 plan has %d upgrades want 1000", len(upgrades))
+	}
+	seenPairs := map[string]bool{}
+	for _, raw := range upgrades {
+		u := raw.(map[string]interface{})
+		did, pkg, ver := u["deployment_id"].(string), u["package"].(string), u["version"].(string)
+		if _, ok := runs[did]; !ok {
+			t.Fatalf("plan names unknown deployment %q", did)
+		}
+		if ver != "1.2.0" {
+			t.Fatalf("plan target %q want 1.2.0", ver)
+		}
+		pair := did + "\x00" + pkg
+		if seenPairs[pair] {
+			t.Fatalf("duplicate pair in plan: %s/%s", did, pkg)
+		}
+		seenPairs[pair] = true
+	}
+	replay0 := timed(time.Second, "POST", "/plans", "ops", "vol-plan-0", planBody, 201)
+	if !bytes.Equal(plan0, replay0) {
+		t.Fatal("plan idempotent replay changed body")
+	}
+
+	// Advance to day 179 (the last day of the 180-day volume window) and
+	// exercise the overdue summary and a second plan day.
+	timed(time.Second, "POST", "/deployments/d000/changes", "ops", nextKey(),
+		`{"day":179,"criticality":4}`, 200)
+	sum179Body := timed(time.Second, "GET", "/summary", "ops", "", "", 200)
+	sum179 := decodeMap(t, sum179Body)
+	if sum179["day"].(float64) != 179 || sum179["open_exposures"].(float64) != 54000 ||
+		sum179["overdue"].(float64) == 0 || sum179["risk"].(float64) <= sum["risk"].(float64) {
+		t.Fatalf("unexpected day179 summary: %s", sum179Body)
+	}
+	plan175 := timed(time.Second, "POST", "/plans", "ops", nextKey(), `{"day":179,"slots":1000}`, 201)
+	pm175 := decodeMap(t, plan175)["plan"].(map[string]interface{})
+	if len(pm175["upgrades"].([]interface{})) != 1000 {
+		t.Fatalf("day179 plan did not fill 1000 slots")
+	}
+
+	page179 := timed(time.Second, "GET", "/exposures?limit=500", "ops", "", "", 200)
+
+	// Export/import round trip.
+	exportBody := timed(time.Second, "GET", "/_test/export", "", "", "", 200)
+	ts2 := startServer(t, t.TempDir())
+	defer ts2.stop()
+	startImport := time.Now()
+	stImp, impResp := ts2.req("POST", "/_test/import", "", "", string(exportBody))
+	if stImp != 204 {
+		t.Fatalf("import status %d body=%s", stImp, impResp)
+	}
+	if elapsed := time.Since(startImport); elapsed >= time.Second {
+		t.Fatalf("import took %v (limit 1s)", elapsed)
+	}
+	if got := timedOn(ts2, time.Second, "GET", "/summary", "ops", "", "", 200); !bytes.Equal(got, sum179Body) {
+		t.Fatalf("imported summary differs: %s vs %s", got, sum179Body)
+	}
+	if got := timedOn(ts2, time.Second, "GET", "/exposures?limit=500", "ops", "", "", 200); !bytes.Equal(got, page179) {
+		t.Fatal("imported exposures first page differs")
+	}
+	replayAfterImport := timedOn(ts2, time.Second, "POST", "/plans", "ops", "vol-plan-0", planBody, 201)
+	if !bytes.Equal(plan0, replayAfterImport) {
+		t.Fatal("plan replay after import changed")
+	}
+
+	// Restart from the same data directory; state and idempotent replay survive.
+	ts.stop()
+	startRestart := time.Now()
+	ts3 := startServer(t, dir)
+	defer ts3.stop()
+	restartElapsed := time.Since(startRestart)
+	if restartElapsed >= 60*time.Second {
+		t.Fatalf("restart replay took %v", restartElapsed)
+	}
+	t.Logf("max-volume restart replay time: %v", restartElapsed)
+	sumRestart := timedOn(ts3, time.Second, "GET", "/summary", "ops", "", "", 200)
+	if !bytes.Equal(sumRestart, sum179Body) {
+		t.Fatalf("summary after restart differs: %s vs %s", sumRestart, sum179Body)
+	}
+	if got := timedOn(ts3, time.Second, "GET", "/exposures?limit=500", "ops", "", "", 200); !bytes.Equal(got, page179) {
+		t.Fatal("exposures first page after restart differs")
+	}
+	replayAfterRestart := timedOn(ts3, time.Second, "POST", "/plans", "ops", "vol-plan-0", planBody, 201)
+	if !bytes.Equal(plan0, replayAfterRestart) {
+		t.Fatal("plan replay after restart changed")
+	}
 }

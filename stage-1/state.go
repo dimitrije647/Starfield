@@ -281,7 +281,7 @@ func (st *State) replay() error {
 					f.Close()
 					return fmt.Errorf("replay: bad log line at offset %d: %v", offset, jerr)
 				}
-				if aerr := st.applyLogRecord(rec); aerr != nil {
+				if aerr := applyLogRecordSafe(st, rec); aerr != nil {
 					if last {
 						truncate = true
 						break
@@ -315,11 +315,26 @@ func (st *State) replay() error {
 	return nil
 }
 
+// applyLogRecordSafe turns a panic while applying a corrupt log record into an
+// error so replay can discard a bad trailing line or reject a bad middle line
+// instead of crashing the process.
+func applyLogRecordSafe(st *State, rec logRecord) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("replay panic: %v", r)
+		}
+	}()
+	return st.applyLogRecord(rec)
+}
+
 func (st *State) applyLogRecord(rec logRecord) error {
 	switch rec.Type {
 	case "snapshot":
 		var s snapshotContent
 		if err := json.Unmarshal(rec.Data, &s); err != nil {
+			return err
+		}
+		if err := validateSnapshot(&s); err != nil {
 			return err
 		}
 		st.loadSnapshot(&s)

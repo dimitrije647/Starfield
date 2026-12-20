@@ -53,16 +53,27 @@ func isNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// maxSafeInteger bounds all request integers (in particular day) so derived
-// arithmetic such as day+180 and risk sums is exact in int64.
-const maxSafeInteger int64 = 1 << 53
+// Days are non-negative JSON integers, and §1 requires all arithmetic to be
+// exact. The service stores days and fix-by days in int64. An accepted day must
+// therefore be small enough that opened_day + 180 (the longest fix-by band in
+// §9) still fits in int64 without wrapping. This is the only bound on day;
+// there is no smaller "safe JSON" cap such as 2^53.
+const (
+	maxDay int64 = (1<<63 - 1) - 180
+	maxInt int64 = int64(^uint(0) >> 1)
+)
 
 func validDay(d int) bool {
-	return d >= 0 && int64(d) <= maxSafeInteger
+	return d >= 0 && int64(d) <= maxDay
+}
+
+func validDay64(d int64) bool {
+	return d >= 0 && d <= maxDay
 }
 
 // parseInteger parses a JSON integer literal (digits only, no sign, no
-// fraction, no exponent). Anything else is an error.
+// fraction, no exponent). Anything else, including values beyond int64, is an
+// error.
 func parseInteger(raw json.RawMessage) (int64, error) {
 	s := bytes.TrimSpace(raw)
 	if len(s) == 0 {
@@ -74,12 +85,16 @@ func parseInteger(raw json.RawMessage) (int64, error) {
 		}
 	}
 	v, err := strconv.ParseInt(string(s), 10, 64)
-	if err != nil || v > maxSafeInteger {
+	if err != nil {
 		return 0, errors.New("integer out of range")
 	}
 	return v, nil
 }
 
+// parseStrictInt parses the canonical decimal integer syntax used in query
+// parameters: digits only, no sign, no whitespace, no leading zeros except
+// "0" itself, and within int64. The endpoint bounds (e.g. limit 1..500) are
+// checked by the caller.
 func parseStrictInt(s string) (int64, bool) {
 	if s == "" || (len(s) > 1 && s[0] == '0') {
 		return 0, false
@@ -90,7 +105,7 @@ func parseStrictInt(s string) (int64, bool) {
 		}
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || v > maxSafeInteger {
+	if err != nil {
 		return 0, false
 	}
 	return v, true
@@ -121,6 +136,26 @@ func requireInt(m map[string]json.RawMessage, key string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("field %q: %v", key, err)
 	}
+	if v > maxInt {
+		return 0, fmt.Errorf("field %q: integer out of range", key)
+	}
+	return int(v), nil
+}
+
+// requireDay parses a day field and enforces §3's non-negative integer domain
+// plus the int64 fix-by overflow bound.
+func requireDay(m map[string]json.RawMessage, key string) (int, error) {
+	raw, ok := m[key]
+	if !ok {
+		return 0, fmt.Errorf("missing field %q", key)
+	}
+	v, err := parseInteger(raw)
+	if err != nil {
+		return 0, fmt.Errorf("field %q: %v", key, err)
+	}
+	if !validDay64(v) || v > maxInt {
+		return 0, fmt.Errorf("field %q: day out of range", key)
+	}
 	return int(v), nil
 }
 
@@ -132,6 +167,9 @@ func optionalInt(m map[string]json.RawMessage, key string) (int, bool, error) {
 	v, err := parseInteger(raw)
 	if err != nil {
 		return 0, true, fmt.Errorf("field %q: %v", key, err)
+	}
+	if v > maxInt {
+		return 0, true, fmt.Errorf("field %q: integer out of range", key)
 	}
 	return int(v), true, nil
 }
@@ -284,7 +322,7 @@ func validateReleaseBody(m map[string]json.RawMessage) (string, string, int, err
 	if !isValidVersion(ver) {
 		return "", "", 0, fmt.Errorf("invalid version %q", ver)
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -331,7 +369,7 @@ func validateAdvisoryBody(m map[string]json.RawMessage) (*Advisory, error) {
 	if likelihood < 0 || likelihood > 1000 {
 		return nil, errors.New("likelihood must be between 0 and 1000")
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return nil, err
 	}
@@ -350,14 +388,14 @@ func validateExploitedBody(m map[string]json.RawMessage) (int, error) {
 	if err := checkFields(m, "day"); err != nil {
 		return 0, err
 	}
-	return requireInt(m, "day")
+	return requireDay(m, "day")
 }
 
 func validateScanBody(m map[string]json.RawMessage) (int, []PackageVersion, error) {
 	if err := checkFields(m, "day", "packages"); err != nil {
 		return 0, nil, err
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -376,7 +414,7 @@ func validateChangeBody(m map[string]json.RawMessage) (int, *int, []int, error) 
 	if err := checkFields(m, "day", "criticality", "windows"); err != nil {
 		return 0, nil, nil, err
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -440,7 +478,7 @@ func validateTokenBody(m map[string]json.RawMessage) (*string, *string, string, 
 	if token == "" {
 		return nil, nil, "", 0, errors.New("token must be non-empty")
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return nil, nil, "", 0, err
 	}
@@ -451,7 +489,7 @@ func validatePlanBody(m map[string]json.RawMessage) (int, int, error) {
 	if err := checkFields(m, "day", "slots"); err != nil {
 		return 0, 0, err
 	}
-	day, err := requireInt(m, "day")
+	day, err := requireDay(m, "day")
 	if err != nil {
 		return 0, 0, err
 	}
@@ -486,6 +524,12 @@ func validateResetBody(m map[string]json.RawMessage) ([]teamSnapshot, []*Deploym
 		return nil, nil, "", "", "", err
 	}
 	teams := make([]teamSnapshot, 0, len(teamArr))
+	// §4 requires ids and tokens to be unique non-empty strings. Each kind of
+	// id has its own namespace (team ids, deployment ids, advisory ids), while
+	// every bearer token shares one token namespace across all callers. A
+	// team_id may therefore equal a deployment_id, and an id may equal a
+	// token; later POST /tokens and POST /advisories likewise only enforce
+	// uniqueness inside their own namespace.
 	teamIDs := map[string]bool{}
 	tokens := map[string]bool{}
 	for _, traw := range teamArr {

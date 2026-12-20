@@ -316,6 +316,9 @@ func validateSnapshot(s *snapshotContent) error {
 	depIDs := map[string]bool{}
 	depPackages := map[string]map[string]string{}
 	for _, d := range s.Deployments {
+		if d == nil {
+			return errors.New("null deployment")
+		}
 		if !idRe.MatchString(d.DeploymentID) {
 			return errors.New("invalid deployment_id")
 		}
@@ -389,6 +392,9 @@ func validateSnapshot(s *snapshotContent) error {
 
 	advByID := map[string]*Advisory{}
 	for _, a := range s.Advisories {
+		if a == nil {
+			return errors.New("null advisory")
+		}
 		if !idRe.MatchString(a.AdvisoryID) {
 			return errors.New("invalid advisory_id")
 		}
@@ -420,6 +426,9 @@ func validateSnapshot(s *snapshotContent) error {
 
 	expSeen := map[string]bool{}
 	for _, e := range s.Exposures {
+		if e == nil {
+			return errors.New("null exposure")
+		}
 		if !depIDs[e.DeploymentID] {
 			return errors.New("exposure deployment unknown")
 		}
@@ -454,6 +463,9 @@ func validateSnapshot(s *snapshotContent) error {
 
 	planDays := map[int]bool{}
 	for _, p := range s.Plans {
+		if p == nil {
+			return errors.New("null plan")
+		}
 		if !validDay(p.Day) || p.Day > s.HighestDay {
 			return errors.New("bad plan day")
 		}
@@ -494,6 +506,9 @@ func validateSnapshot(s *snapshotContent) error {
 
 	idemSeen := map[string]bool{}
 	for _, rec := range s.Idempotency {
+		if rec == nil {
+			return errors.New("null idempotency record")
+		}
 		validCaller := false
 		switch rec.Caller {
 		case "feed", "scanner", "ops":
