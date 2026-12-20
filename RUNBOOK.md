@@ -207,10 +207,9 @@ send the results or any follow-up instructions into the submitted room.
   stage specifications are present. The full specification set is available at
   kickoff, but give seats only the current stage's material when it starts.
 - [ ] Submission scripts and usage/cost tooling are present and their documented
-  prerequisites are met. Issue `#38` / PR `#42` adds OpenCode-only `usage.json`
-  handling and is required before submission; confirm it is merged, then verify the
-  exact `harness usage` output, `assemble_submission.sh` and `preflight_submit.sh`
-  on the target Linux box before claiming submission readiness.
+  prerequisites are met. OpenCode-only `usage.json` handling is on `main` (`#38` / `#42`);
+  verify the exact `harness usage` output, `assemble_submission.sh` and
+  `preflight_submit.sh` on the target Linux box before claiming submission readiness.
 
 ## 4. Seats
 
@@ -321,13 +320,9 @@ Teamwork evidence; Check and submit.)
 
 ### Read-only factory observer
 
-Issue #37's observer interface (verified against PR #41's branch) is
-`factory/scripts/watch_run.sh`, taking `<result-repo> <checks-dir>` and optional
-`--idle-min 30`, `--interval 120` (seconds), and `--box`.
-
-PR #41 is open and the script is not on `main`. Use this only after PR #41 is merged
-or the approved script is otherwise present in the operator checkout; until then this
-step is blocked. Example after it is available:
+Issue #37's read-only observer is `factory/scripts/watch_run.sh` (merged in `#41`),
+taking `<result-repo> <checks-dir>` and optional `--idle-min 30`, `--interval 120`
+(seconds), and `--box`. Example:
 
 ```bash
 factory/scripts/watch_run.sh "$RESULT_HOST" "$WORKSPACE_HOST/band-work/checks" \
@@ -381,22 +376,22 @@ git -C "$RESULT_HOST" log --format='%h %an <%ae>'
 git -C "$RESULT_HOST" tag -l 'stage-*-frozen'
 ```
 
-## 8. Abort and fresh-run policy (proposed; team approval required)
+## 8. Abort and fresh-run policy (confirmed 2026-12-20)
 
 The participant guide treats reruns until a passing result as an autonomy failure.
 Do not restart a run for a poor result, slow progress, or a failed stage. A fresh run
 may be considered only when a fixable factory or infrastructure defect invalidates
 the run, and only after the defect is corrected; it requires a fresh room, result
-repository and empty agent memory. Proposed cutoff: abort only if stage 1 is not
-frozen by 05:30 CET, permit at most one fresh dispatch by 06:00 CET, and never abort
-once stage 1 is frozen. Mark the abandoned run as practice and never submit it.
-These timing defaults are a proposal from #36 and require team confirmation in review.
+repository and empty agent memory. Cutoff: abort only if stage 1 is not frozen by
+05:30 CET, permit at most one fresh dispatch by 06:00 CET, and never abort once
+stage 1 is frozen. Mark the abandoned run as practice and never submit it. These
+timing defaults from `#36` were confirmed in PR review on 2026-12-20.
 
 For quota exhaustion, agent inactivity, infrastructure failure, repeated stage
 failure, or insufficient remaining time: do not intervene in the active room. Record
 the observable blocker, let the run reach its documented outcome/cut, and do not
-reroll for luck. A team-approved fresh-run policy may be used only for a corrected,
-fixable factory or infrastructure defect and only within the proposed cutoff above.
+reroll for luck. The fresh-run policy may be used only for a corrected, fixable
+factory or infrastructure defect and only within the cutoff above.
 
 ## 9. Cut procedure
 
