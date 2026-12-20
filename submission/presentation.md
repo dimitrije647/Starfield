@@ -90,7 +90,7 @@ All fixed through the owning seat.
 
 ## What we'd change
 
-- Prove gate 2 in a Band toy room first: open-weight seats must emit real `@handle` mentions.
+- Prove gate 2 in a Band toy room before every run, as we did in practice: open-weight OpenCode seats emitted real `@handle` mentions in both directions.
 - Pin model and provider in `mandates/` and `FACTORY.md` before the run.
 - Have the challenger mark normative vs starting-point tests, so reviews don't pin non-required behaviour.
 - Beat the starting policy next: stages 3–4 carry 70% of Exposure.

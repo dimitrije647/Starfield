@@ -10,9 +10,9 @@ kickoff package, and they win if anything here disagrees.
 
 | Part | State |
 |---|---|
-| Factory: four mandates, `FACTORY.md`, dispatch text | Written. `FACTORY.md` and `factory/README.md` still have TODOs for team, cost and observations |
-| Band messages between the four seats | Confirmed in both directions in a test room on Windows |
-| Toy practice run in Band | **Not started.** The preflight stopped it: the seats were not isolated (`practice/PREFLIGHT-01.md`) |
+| Factory: four mandates, `FACTORY.md`, dispatch text | Written. `factory/README.md` still has TODOs for the team name and members; `FACTORY.md` keeps TODOs for measured cost, time and run observations, filled in after the submitted run |
+| Band messages between the four seats | Confirmed in both directions in a test room on Windows, and on Arch in the box with real `@[[id]]` mentions (#3) |
+| Toy practice run in Band | **Stage 1 done, then stopped** (#4): all four seats on the free OpenCode model, Challenger accepted after about 7 minutes, `claimed stage: 1`; the free model's HTTP 429 stopped it before the freeze tag. An Exposure dress rehearsal followed in Band (#33); its findings changed the mandates (#43) and `RUNBOOK.md` (#44). The changed mandates have not run in Band yet |
 | Exposure stage 1 | Practice version on branch `practice-result`, commit `dfa4c89`. The harness gave `claimed stage: 1` in host and isolated mode; evidence in `band-work/checks/` |
 | Exposure stages 2 to 4 | Do not exist |
 | Planner | Still the starting policy from the spec, so it scores no improvement |
@@ -37,11 +37,10 @@ The practice service was built outside a Band room, so it cannot be submitted. I
 
 | Seat | Harness | Model in `factory/` | Model in `practice/` |
 |---|---|---|---|
-| Architect, Builder, Innovator | OpenCode 2.6.5 | `opencode-go/deepseek-v4.1-flash` (needs OpenCode Go) | `opencode/deepseek-v4.1-flash-free` (no sign-in) |
-| Challenger | Claude Code 2.1.353 | `claude-opus-5-5`, high effort | The same, on a Claude subscription |
+| Architect, Builder, Innovator, Challenger | OpenCode 2.6.5 | `opencode-go/deepseek-v4.1-flash` (needs OpenCode Go) | `opencode/deepseek-v4.1-flash-free` (no sign-in) |
 
-Band version used: 0.6.3. Decide which OpenCode model the submitted run uses, then make the mandates
-and `FACTORY.md` match it.
+Band version used: 0.6.3. The submitted run uses `opencode-go/deepseek-v4.1-flash` for all four seats
+(#32); the mandates and `FACTORY.md` match it.
 
 ## Set up the Arch laptop
 

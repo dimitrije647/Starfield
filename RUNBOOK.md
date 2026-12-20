@@ -5,9 +5,9 @@ to the seats' workspace: anything a seat can load becomes standing instructions 
 the room. (Guide: Build and check each stage)
 
 The official rules are in `starfield-buildathon-2026/docs/participant-guide.md` ("the
-guide" below); they win over this file. Deadline noted in `HANDOVER.md`: **2026-12-21
-18:00 CET**; confirm it on the event page (unverified: the guide does not state the
-date). The **cut** is **Mon 2026-12-21 14:00 CET** (issue #13).
+guide" below); they win over this file. Deadline: **2026-12-21 17:00 UTC (18:00 CET)**,
+confirmed on the event page (the guide itself does not state the date). The **cut** is
+**Mon 2026-12-21 14:00 CET** (issue #13).
 
 All commands below use the container option from `box/README.md` (`box/box.sh`). If you
 use the separate-`factory`-user setup instead, follow `HANDOVER.md` steps 1–5 and use

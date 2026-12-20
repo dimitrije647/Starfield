@@ -158,10 +158,14 @@ seat's model, provider, tokens, time and spend are recorded here by hand.
 | innovator | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
 | challenger | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
 
-## Practice-run observations
+The cells still marked as to-do are filled in after the submitted run with measured
+values, never with estimates.
 
-From the 2026-12-19 stage-1 MVP rehearsal, run outside Band Desktop with seats
-simulated as Paseo agents in a practice repo (not a submission):
+## Practice-run observations (rehearsal outside Band, not the submitted run)
+
+Everything in this section comes from the 2026-12-19 stage-1 MVP rehearsal, run
+**outside Band Desktop** with seats simulated as Paseo agents in a practice repo (not a
+submission). None of it was observed in a Band room or in the submitted run:
 
 - The first drafts used `deepseek-v4-pro`. They were judged weaker and outdated, so
   the band switched to `opencode-go/deepseek-v4.1-flash` (high), which rewrote most
@@ -175,8 +179,9 @@ simulated as Paseo agents in a practice repo (not a submission):
 - The official stage-1 check passed in host mode in 13 s. Isolated mode passed in
   3 min 7 s on its first run, including building the 1.9 GB runner image. The stage-2
   probe failed as intended.
-- Independent review from a different model family caught real defects every round.
-  Each was fixed through the owning seat. The service defects included integer
+- Independent review by a model outside the factory (Claude Opus 5.5, from a
+  different model family) caught real defects every round. Each was fixed through the
+  owning seat. The service defects included integer
   overflow in day arithmetic, an unparseable last log line blocking startup, state
   mutated before persist, and fsync under the global lock (with a simulated 10 ms
   fsync, group commit cut maximum latency from 537 ms to 32 ms). The test defects
@@ -185,22 +190,30 @@ simulated as Paseo agents in a practice repo (not a submission):
   not addressed to the lead, no guaranteed `@handle` reciprocity, an overshoot suite
   read as a failure, implementers running official checks, and a recovery rule that
   contradicted never rewriting history.
-- Lessons: an independent reviewer on a different model family pays for itself each
-  round. Tell the challenger which tests are normative and which are starting-point
+- Lessons: in the rehearsal, a reviewer on a different model family paid for itself
+  each round. The factory still runs all four seats, the challenger included, on one
+  model for budget reasons (see "Design choices and why"), so its independence comes
+  from the protocol; a different-family reviewer is the first change to test when the
+  budget allows. Tell the challenger which tests are normative and which are starting-point
   material, or it will pin non-required behaviour. Later stages import the previous
   stage's export, so persisted formats must be versioned and readable forward. Docker
   bridge networking needs the running kernel's modules, or `harness run` fails before
   any test.
-- TODO: record measured wall time and model spend per seat and per stage in a Band
-  Desktop run. The rehearsal measured local check time only.
-- TODO: record a working mode or handoff format that slowed the band down in a timed
-  comparison. No practice run has measured this yet.
-- TODO: record a Band Desktop run. The rehearsal was outside Band Desktop, the
-  planner is still the starting policy, and reciprocal `@handle` mentions from real
-  OpenCode seats are still unproven.
+- TODO (filled in after the submitted run): record measured wall time and model
+  spend per seat and per stage in a Band Desktop run. The rehearsal measured local
+  check time only.
+- TODO (filled in after the submitted run): record a working mode or handoff format
+  that slowed the band down in a timed comparison. No practice run has measured this
+  yet.
+- TODO (filled in after the submitted run): record the submitted Band Desktop run.
+  The rehearsal above was outside Band Desktop and its planner was still the starting
+  policy. Reciprocal `@handle` mentions between real OpenCode seats are already proven
+  in Band practice rooms: in a four-seat test room each seat answered the architect
+  with a real `@[[id]]` mention, and the toy stage-1 run used real mentions in both
+  directions for every handoff and reply (practice only, not the submitted run).
 
-Default stack, to confirm or replace in practice runs (the band may deviate when a
-stage's spec gives a reason, and writes the reason down):
+Default stack (operator notes only, **not delivered to the seats**: no mandate or
+dispatch contains it, so the band chooses its own stack from each stage's spec):
 
 - **Go with `net/http`** — one static binary, a small image, no runtime surprises.
 - **SQLite (pure Go driver) in WAL mode with full sync, commit before responding** —
