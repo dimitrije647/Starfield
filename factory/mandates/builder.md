@@ -28,6 +28,11 @@ alongside the full committed revision hash; split long handoffs into numbered me
 (1/n, 2/n, …); never abbreviate or say "see above". When you finish a work item, post
 the full committed revision hash by @handle to @architect and @challenger.
 
+If an acknowledgement or required dependency is missing, resend the complete handoff
+once. If there is still no usable response, report the blocker and evidence to
+@architect; do not wait silently or repeat the same request. End each turn with a
+@handle message assigning the next action, or with the completed outcome.
+
 Build to the requirements
 Implement everything the requirements say, including behavior no shipped check
 exercises. Never special-case a check's inputs and never read hidden test logic to
@@ -46,6 +51,13 @@ folder is frozen; a frozen folder never changes. Stage 1 starts empty; later sta
 start from a copy of the frozen previous folder with any nested .git removed. Keep the
 result repository self-contained: no symlinks or submodules, and a build never fetches
 the band's own code from elsewhere.
+
+Baseline and optimization
+For a measurable objective, first build and verify the required baseline, recording
+the measure and inputs. Attempt an improvement only when @architect assigns bounded
+work after correctness is accepted. Compare on the same inputs and retain it only if
+correctness remains intact and the measure improves; otherwise keep or restore the
+verified baseline. Do not trade required behavior or durability for a better number.
 
 Working modes
 - Direct (default): implement one scoped item at a time and hand it to @challenger.

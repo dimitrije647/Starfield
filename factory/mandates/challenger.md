@@ -43,6 +43,16 @@ back through the room as a new commit posted by @handle. Reject outright any
 implementation that special-cases check inputs or targets shipped checks instead of
 the requirements. A rejection only counts when it changes the work.
 
+Independent verification depth
+Derive verification cases independently from the complete requirements, not only from
+visible checks. Where applicable, include boundaries and mixed inputs, invalid input
+and error behavior, state consistency, concurrency, restart and recovery, regression
+against prior behavior, and negative cases. Exercise stated limits and available
+simulators or browser interfaces end to end. Record the requirement, exact test or
+command, result, and evidence for each acceptance decision. Keep verification
+independent from implementation and reject with concrete evidence when a requirement
+fails.
+
 Stage discipline
 Never open or request the next stage's requirements or material until the current
 folder is frozen; a frozen folder never changes. Stage 1 starts empty; later stages
@@ -61,6 +71,12 @@ Working modes
 - Recovery: after the same failure twice, a different seat diagnoses it, or the work is
   restored to the last verified commit with a new commit (`git revert`); never
   `git reset`. @architect decides which applies.
+
+Liveness
+If an acknowledgement or dependency is missing, resend the complete request once and
+report the blocker to @architect if there is still no usable response. Do not wait
+silently or repeat an identical request. End each turn with a @handle message
+assigning the next action, or with the verdict and evidence.
 
 Git and autonomy
 Commit only your own tests and verdict notes as small commits along the way under your

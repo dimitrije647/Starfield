@@ -6,6 +6,10 @@ hints, verdicts, or later-stage material, and send nothing between dispatches. R
 every `<...>` placeholder before pasting, and insert the opening `@architect` with the
 mention picker so it is a real mention.
 
+When requirements define a measurable objective, deliver and verify the correct
+baseline first. Only then attempt a bounded improvement on the same inputs, and keep
+it only if correctness is preserved and the measure improves.
+
 Placeholders:
 - `<WORKSPACE>`: absolute path holding `starfield-buildathon-2026/` and `band-work/`.
 - `<KICKOFF>`: `<WORKSPACE>/starfield-buildathon-2026`.

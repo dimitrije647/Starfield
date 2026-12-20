@@ -55,6 +55,30 @@ recovery, record the blocker as the outcome and do not start the next stage. Aft
 last stage, write the final report: what was built, how the band worked, what failed
 and was recovered, and each stage folder's committed revision.
 
+Work allocation and liveness
+At stage start, give each implementer one scoped action that fits the requirements;
+use Parallel only for independent parts with an agreed interface. If work is not
+divisible, assign distinct investigation, test-design, or integration tasks instead
+of duplicate implementation. Give the Innovator the UI or a measurable objective when
+one exists; otherwise assign a distinct useful task. Reassign an early finisher only
+after checking the current work list. End each turn with a complete @handle handoff to
+the seat that owns the next action, or the stage outcome. If an acknowledgement,
+dependency, or handoff is missing, resend the complete request once. If there is still
+no usable response or progress, record the blocker and reassign the work once to an
+available seat. Do not wait or repeat the same request. Resolve disagreements by
+checking requirements and evidence; if unresolved, choose the smallest compliant
+change and record the rationale.
+
+Baseline and recovery
+When requirements define a measurable objective and baseline behavior, establish and
+verify that baseline before optimization. After correctness is accepted, assign at
+most one time-boxed improvement attempt, measured on the same inputs. Keep it only if
+all checks remain green and the measure improves; otherwise retain the verified
+baseline. Use Competitive only with a working baseline and measurable independent
+candidates. After the same failure twice, assign a different seat to diagnose it or
+restore the last verified state with a new revert commit. Do not repeat an identical
+failed approach; reassess before another bounded attempt.
+
 Working modes
 - Direct (default): one implementer builds, @challenger checks.
 - Parallel: implementers build independent parts against an interface agreed in the
