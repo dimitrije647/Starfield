@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the seats' computer as a container, so no sudo and no second host user is needed.
-# Usage: box/box.sh build | up | shell | root | gui | urls | setup <band-owner> [prefix] | seats [--dry-run] | down | status
+# Usage: box/box.sh build | up | shell | root | gui | urls | setup <band-owner> [prefix] | seats [--dry-run] | factory-seats [--dry-run] [--prefix <p>] <result-repo> | down | status
 #   FACTORY_HOME  host folder mounted as the seats' home (default ~/factory-home)
 #   BOX_NAME      container name (default dark-factory)
 set -euo pipefail
@@ -45,6 +45,14 @@ setup)
   as_factory bash "$KIT/setup-workspace.sh" "$OWNER" "$PREFIX" /home/factory/dark-factory ;;
 seats)
   shift; as_factory bash "$KIT/create-seats.sh" "$@" /home/factory/dark-factory ;;
+factory-seats)
+  # The real factory's seat script and mandates, copied in on use (never the dev repo).
+  shift; FKIT=/home/factory/.kit/factory
+  docker exec -u factory "$NAME" rm -rf "$FKIT"
+  docker exec -u factory "$NAME" mkdir -p "$FKIT/scripts"
+  tar -C "$REPO/factory" -cf - scripts/create_seats.sh mandates \
+    | docker exec -i -u factory "$NAME" tar -C "$FKIT" -xf -
+  as_factory bash "$FKIT/scripts/create_seats.sh" "$@" ;;
 urls)   tail -n 5 "$FH/open-urls.txt" 2>/dev/null || echo "no URLs yet" ;;
 down)   docker stop "$NAME" >/dev/null && echo "$NAME stopped (home and Docker data kept)" ;;
 status) running && docker exec "$NAME" bash -c 'band --version; opencode --version; claude --version; docker ps -a' || echo "$NAME is not running" ;;
