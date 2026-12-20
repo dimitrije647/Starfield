@@ -1,0 +1,5 @@
+#!/bin/sh
+# The box has no browser. Record the URL where the operator can open it on the host:
+# ~/factory-home/open-urls.txt (box/box.sh urls prints it).
+printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> /home/factory/open-urls.txt
+echo "Open on the host: $*" >&2

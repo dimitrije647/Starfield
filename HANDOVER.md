@@ -45,6 +45,9 @@ and `FACTORY.md` match it.
 
 ## Set up the Arch laptop
 
+> **Container option (no sudo):** `box/` runs the seats in a container instead of steps 1–2
+> and the separate user. See `box/README.md`. Steps 3–6 then run through `box/box.sh`.
+
 ### 1. Packages
 
 ```bash
