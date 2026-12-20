@@ -76,6 +76,19 @@ else
   echo "harness check: FAILED (exit $CHECK_STATUS)"
   FAILED=1
 fi
+USAGE_OUT="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8"));
+if not isinstance(d,dict) or not isinstance(d.get("models"),dict): raise SystemExit("usage.json must be an object with a models object")
+print("empty" if not d["models"] else "models")' "$CLONE/usage.json" 2>&1)"
+USAGE_STATUS=$?
+if [ "$USAGE_STATUS" -ne 0 ]; then
+  printf '%s\n' "$USAGE_OUT"
+  echo "usage.json: FAILED (expected a valid object with a models object)"
+  FAILED=1
+elif [ "$USAGE_OUT" = "empty" ]; then
+  echo "warning: usage.json contains no Claude Code or Codex models; OpenCode seat usage is reported in FACTORY.md"
+else
+  echo "usage.json: ok (models present)"
+fi
 echo
 
 echo "=== structural scan ==="

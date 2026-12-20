@@ -80,7 +80,18 @@ fi
 if [ ! -f "$REPO/usage.json" ]; then
   problem "usage.json is missing (generate it with: python -m harness usage <WORKSPACE> --out <result-repo>/usage.json)"
 else
-  echo "ok: usage.json"
+  USAGE_OUT="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8"));
+if not isinstance(d,dict) or not isinstance(d.get("models"),dict): raise SystemExit("usage.json must be an object with a models object")
+print("empty" if not d["models"] else "models")' "$REPO/usage.json" 2>&1)"
+  USAGE_RC=$?
+  if [ "$USAGE_RC" -ne 0 ]; then
+    printf '%s\n' "$USAGE_OUT"
+    problem "usage.json is malformed or has no models object"
+  elif [ "$USAGE_OUT" = "empty" ]; then
+    echo "warning: usage.json contains no Claude Code or Codex models; OpenCode seat usage is reported in FACTORY.md"
+  else
+    echo "ok: usage.json contains model usage"
+  fi
 fi
 
 echo
