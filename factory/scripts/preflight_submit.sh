@@ -82,7 +82,7 @@ print("empty" if not d["models"] else "models")' "$CLONE/usage.json" 2>&1)"
 USAGE_STATUS=$?
 if [ "$USAGE_STATUS" -ne 0 ]; then
   printf '%s\n' "$USAGE_OUT"
-  echo "usage.json: FAILED (expected a valid object with a models object)"
+  echo "usage.json: FAILED (missing, malformed, or not a JSON object with a models object)"
   FAILED=1
 elif [ "$USAGE_OUT" = "empty" ]; then
   echo "warning: usage.json contains no Claude Code or Codex models; OpenCode seat usage is reported in FACTORY.md"
