@@ -46,15 +46,14 @@ Sign in by hand:
 1. In the Band Desktop window opened by `box/box.sh gui`, sign in to Band. The CLI is
    refused inside the box. (unverified: exact Band sign-in dialog is not in the
    sources.)
-2. In `box/box.sh shell`, run `claude`, then `/login`, and choose the Claude
-   subscription. (Guide: Prepare requires model-provider access; `box/README.md`.)
-3. In `box/box.sh shell`, run `opencode auth login` for OpenCode Go, because the
-   submitted mandates currently name `opencode-go/deepseek-v4.1-flash`. (Guide: The
-   repository you submit; `box/README.md`.)
+2. In `box/box.sh shell`, run `opencode auth login` for OpenCode Go, because all four
+   submitted mandates name `opencode-go/deepseek-v4.1-flash`. (Guide: The repository
+   you submit; `box/README.md`.)
 
-Decide the OpenCode model and provider before the run and make `factory/mandates/` and
-`factory/FACTORY.md` match it. Each mandate must start with the harness, exact model id,
-and effort the seat actually runs. (Guide: The repository you submit; `HANDOVER.md` open
+All four seats run `opencode-go/deepseek-v4.1-flash` on OpenCode Go (hosted) at high
+effort. Make `factory/mandates/` and `factory/FACTORY.md` match whatever the run
+actually uses. Each mandate must start with the harness, exact model id, provider and
+effort the seat actually runs. (Guide: The repository you submit; `HANDOVER.md` open
 item 2.)
 
 ## 1. Reset — T-60 min
@@ -71,14 +70,12 @@ box/box.sh up
 box/box.sh shell
 ```
 
-Inside the box shell, clear Claude Code's saved project memory and OpenCode's state.
-Delete memory, not sign-ins where you can; sign in again afterward if needed. The exact
-paths are **unverified**: the sources name the memory rule but not every Claude Code
-memory path.
+Inside the box shell, clear OpenCode's state. Delete memory, not sign-ins where you
+can; sign in again afterward if needed. The exact paths are **unverified**: the
+sources name the memory rule but not every OpenCode state path.
 
 ```bash
 rm -rf ~/dark-factory ~/dark-factory-operator
-rm -rf ~/.claude/CLAUDE.md ~/.claude/projects ~/.claude/skills
 rm -rf ~/.local/share/opencode
 ls -la ~
 exit
@@ -93,14 +90,11 @@ box/box.sh shell
 rm -rf ~/dark-factory-operator
 ```
 
-Inside the box shell, redo any sign-in wiped above:
+Inside the box shell, redo the OpenCode Go sign-in if the reset wiped it:
 
 ```bash
 opencode auth login
 ```
-
-If Claude Code asks for sign-in, run `claude`, then `/login`, and choose the
-subscription. (Guide: Prepare; `box/README.md`.)
 
 Still inside the box shell, verify there is no `CLAUDE.md`, `AGENTS.md`, or `skills`
 directory in the seats' home or any parent of their working directory, that the
@@ -305,9 +299,9 @@ exit
 
 If the counted list includes a session that touched the workspace but was not a seat's,
 rerun the same command adding `--exclude <session-id-or-name-fragment>` for that session.
-(Guide: The repository you submit.) `usage.json` covers Claude Code and Codex only;
-record each OpenCode seat's model, provider, tokens or time, and spend in `FACTORY.md`.
-(Guide: The repository you submit.)
+(Guide: The repository you submit.) `usage.json` covers only Claude Code and Codex
+sessions, and no seat runs either, so it will contain no seat sessions. Record every
+seat's model, provider, tokens, time and spend by hand in `FACTORY.md`.
 
 ### 7.3 Costs and factory documents
 
