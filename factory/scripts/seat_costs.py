@@ -4,7 +4,8 @@
 The OpenCode seats do not appear in `usage.json`. This script reads their local
 OpenCode SQLite store (always opened read-only, `?mode=ro`), counts the assistant
 messages of sessions whose working directory matches `--dir`, and prices them from a
-JSON `--prices` table. The Claude Code seat is read from `--usage usage.json`.
+JSON `--prices` table. Claude Code or Codex usage is read from `--usage usage.json` when
+present; an empty model mapping is omitted because it contains no counted sessions.
 
 Only session ids, model ids/providers, token counts and timestamps are read or printed;
 message text, prompts and tool output are never selected or emitted.
@@ -330,6 +331,7 @@ def opencode_row(seat_name: str, sessions: list[dict], prices: dict) -> dict:
             [(s["start_ms"], s["end_ms"]) for s in sessions]),
         "spend": spend,
         "unpriced": unpriced,
+        "has_activity": bool(sessions),
         "intervals": [(s["start_ms"], s["end_ms"]) for s in sessions],
         "sessions": sessions,
     }
@@ -347,12 +349,14 @@ def parse_iso_ms(value) -> int | None:
         return None
 
 
-def claude_row(seat_name: str, provider: str, usage_path: Path, prices: dict) -> dict:
+def claude_row(seat_name: str, provider: str, usage_path: Path, prices: dict) -> dict | None:
     with open(usage_path, encoding="utf-8") as fh:
         doc = json.load(fh)
     models_doc = doc.get("models") if isinstance(doc, dict) else None
     if not isinstance(models_doc, dict):
         raise ValueError(f"{usage_path}: expected an object with a `models` mapping")
+    if not models_doc:
+        return None
     tokens = {}
     models = []
     spend = 0.0
@@ -380,6 +384,8 @@ def claude_row(seat_name: str, provider: str, usage_path: Path, prices: dict) ->
             starts.append(first)
         if last is not None:
             ends.append(last)
+    if not models:
+        return None
     start_ms = min(starts) if starts else 0
     end_ms = max(ends) if ends else start_ms
     intervals = [(start_ms, end_ms)] if ends and starts and end_ms > start_ms else []
@@ -394,6 +400,7 @@ def claude_row(seat_name: str, provider: str, usage_path: Path, prices: dict) ->
         "unpriced": unpriced,
         "intervals": intervals,
         "sessions": [],
+        "has_activity": True,
     }
 
 
@@ -413,6 +420,8 @@ def fmt_ms(ms: int) -> str:
 
 
 def fmt_money(row: dict) -> str:
+    if row.get("has_activity") is False:
+        return "not recorded"
     text = f"${row['spend']:,.4f}"
     return f"{text} + unpriced" if row["unpriced"] else text
 
@@ -458,6 +467,7 @@ def render_table(rows: list[dict]) -> str:
         "wall_ms": interval_union_ms(all_intervals),
         "spend": total_spend,
         "unpriced": total_unpriced,
+        "has_activity": any(row.get("has_activity", True) for row in rows),
     }
     lines.append(render_row(total))
     return "\n".join(lines)
@@ -569,8 +579,17 @@ def main(argv: list[str] | None = None) -> int:
                 all_sessions.append(session)
 
     if args.usage:
-        rows.append(claude_row(args.claude_seat, args.claude_provider,
-                               Path(args.usage).expanduser(), prices))
+        try:
+            usage_row = claude_row(args.claude_seat, args.claude_provider,
+                                   Path(args.usage).expanduser(), prices)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if usage_row is None:
+            print("warning: usage.json contains no Claude Code or Codex models; "
+                  "OpenCode seat usage is reported separately", file=sys.stderr)
+        else:
+            rows.append(usage_row)
 
     if args.list_sessions:
         print(render_sessions(all_sessions, prices))
@@ -580,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     print("Tokens in: uncached input tokens; cache read/write shown in parentheses. "
           "Reasoning tokens are shown separately and priced as output.")
     if not args.prices:
-        print("Note: no --prices table given, so every spend is unpriced.")
+        print("Note: no --prices table given; spend for recorded usage is unpriced.")
     if args.room:
         delivery = delivery_time_ms(Path(args.room).expanduser())
         if delivery is None:

@@ -1,0 +1,12 @@
+{
+  "case": "open-code-only-factory",
+  "seats": [
+    {"name": "architect", "harness": "OpenCode", "model": "opencode-go/deepseek-v4.1-flash", "provider": "OpenCode Go"},
+    {"name": "builder", "harness": "OpenCode", "model": "opencode-go/deepseek-v4.1-flash", "provider": "OpenCode Go"},
+    {"name": "innovator", "harness": "OpenCode", "model": "opencode-go/deepseek-v4.1-flash", "provider": "OpenCode Go"},
+    {"name": "challenger", "harness": "OpenCode", "model": "opencode-go/deepseek-v4.1-flash", "provider": "OpenCode Go"}
+  ],
+  "sessions": 0,
+  "models": {},
+  "note": "This fixture describes the four configured seats and the empty harness-usage shape. It contains no OpenCode token counts or costs; those require the seats' local OpenCode database."
+}
