@@ -310,9 +310,37 @@ func (st *State) replay() error {
 			_ = tf.Sync()
 			_ = tf.Close()
 		}
+		// A failing last record (for example a corrupt batch whose earlier
+		// sub-records were already applied) may have mutated state before it
+		// was discarded. Rebuild from the clean prefix so state matches the
+		// truncated log.
+		st.clearLoadedState()
+		return st.replay()
 	}
 	st.logSize = validEnd
 	return nil
+}
+
+// clearLoadedState resets the state derived from the log so replay can rebuild
+// it from a clean prefix.
+func (st *State) clearLoadedState() {
+	st.teams = map[string]string{}
+	st.feedToken = ""
+	st.scannerToken = ""
+	st.opsToken = ""
+	st.tokensHeld = map[string]bool{}
+	st.deployments = map[string]*Deployment{}
+	st.releases = map[string]map[string]int{}
+	st.advisories = map[string]*Advisory{}
+	st.exposures = map[string]*Exposure{}
+	st.plans = map[int]*Plan{}
+	st.idempotency = map[string]*idempotencyRecord{}
+	st.idemSeq = map[string]uint64{}
+	st.highestDay = 0
+	st.exposureCache = nil
+	st.exposureCacheDirty = true
+	st.summaryCache = summaryEnvelope{}
+	st.summaryCacheDirty = true
 }
 
 // applyLogRecordSafe turns a panic while applying a corrupt log record into an

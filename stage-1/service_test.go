@@ -1471,9 +1471,50 @@ func TestReplayTornFinalLineAtEveryOffset(t *testing.T) {
 		if _, ok := st.idempotency["feed\x00r1"]; !ok {
 			t.Fatalf("cut %d: committed idempotency record lost", cut)
 		}
+		if fi, err := os.Stat(filepath.Join(cutDir, logFileName)); err != nil {
+			t.Fatalf("cut %d: Stat: %v", cut, err)
+		} else if fi.Size() != int64(len(prefix)) {
+			t.Fatalf("cut %d: tampered tail not truncated: size %d want %d", cut, fi.Size(), len(prefix))
+		}
 		if err := st.Close(); err != nil {
 			t.Fatalf("cut %d: Close: %v", cut, err)
 		}
+	}
+}
+
+func TestReplayPartiallyAppliedBatchLastLineRolledBack(t *testing.T) {
+	dir := t.TempDir()
+	ts := startServer(t, dir)
+	ts.reset(fixtureReset)
+	ts.expect("POST", "/releases", "feed", "r1", `{"package":"libz","version":"1.0.0","day":1}`, 201)
+	before := ts.expect("GET", "/summary", "ops", "", "", 200)
+	ts.stop()
+
+	logPath := filepath.Join(dir, logFileName)
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First sub-record mutates state; second panics on an unknown deployment.
+	corrupt := `{"type":"batch","data":[` +
+		`{"type":"release","data":{"package":"libz","version":"2.0.0","day":2}},` +
+		`{"type":"scan","data":{"deployment_id":"nope","day":2,"packages":[]}}]}` + "\n"
+	if _, err := f.WriteString(corrupt); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	ts2 := startServer(t, dir)
+	defer ts2.stop()
+	after := ts2.expect("GET", "/summary", "ops", "", "", 200)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("partial batch mutation survived truncation: %s vs %s", before, after)
+	}
+	if _, ok := ts2.st.releases["libz"]["2.0.0"]; ok {
+		t.Fatal("discarded batch sub-record present after replay")
+	}
+	if ts2.st.highestDay != 1 {
+		t.Fatalf("highestDay=%d want 1", ts2.st.highestDay)
 	}
 }
 
