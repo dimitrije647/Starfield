@@ -29,9 +29,9 @@ Starfield × BAND · track: exposure
 | **Architect** | OpenCode · deepseek-v4.1-flash | Plan, split, integrate, freeze, report |
 | **Builder** | OpenCode · deepseek-v4.1-flash | Data, storage, API, durability, concurrency |
 | **Innovator** | OpenCode · deepseek-v4.1-flash | Measurable goals and the UI |
-| **Challenger** | Claude Code · claude-opus-5-5 | Requirement list, tests, official checks, verdict |
+| **Challenger** | OpenCode · deepseek-v4.1-flash | Requirement list, tests, official checks, verdict |
 
-Open weights for the build; frontier model for independent verification.
+All four seats share one open-weights model for budget reasons; independence comes from the protocol, not model diversity.
 Mandates are generic — no track vocabulary.
 
 ---
@@ -75,7 +75,7 @@ All fixed through the owning seat.
 - Submitted run, total wall-clock time: **<<FILL>>**
 - Submitted run, per-seat tokens, wall time and spend: **<<FILL>>** (table in `FACTORY.md`).
 - Practice, stage 1 harness *(labelled practice)*: 13 s host; 3 min 7 s isolated first run, including the 1.9 GB runner image.
-- OpenCode seats are not in `usage.json`; their model, tokens, time and spend are reported by hand.
+- No seat runs Claude Code or Codex, so `usage.json` holds no seat sessions; every seat's model, tokens, time and spend are reported by hand in `FACTORY.md`.
 
 ---
 

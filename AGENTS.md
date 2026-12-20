@@ -39,7 +39,7 @@ Four seats in one Band Desktop room:
 | Architect | Splits the current spec into work items, picks the working mode, integrates, freezes and copies stage folders, writes the final report | Open weights (OpenCode) |
 | Builder | Core implementation: data, storage, API, durability, concurrency | Open weights (OpenCode) |
 | Innovator | Second implementer. Owns measurable objectives (benchmark first) and the UI | Open weights (OpenCode) |
-| Challenger | Requirement list from the spec, independent tests, official checks, accepts or rejects with evidence | Claude Code (frontier) to start |
+| Challenger | Requirement list from the spec, independent tests, official checks, accepts or rejects with evidence | Open weights (OpenCode) |
 
 **Working modes:**
 - **Direct** is the default.

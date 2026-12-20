@@ -11,7 +11,7 @@ the same factory up and run it.
 | Architect | @architect | OpenCode | opencode-go/deepseek-v4.1-flash | Splits the spec into work items, picks the working mode, integrates, freezes and copies stage folders, writes the final report |
 | Builder | @builder | OpenCode | opencode-go/deepseek-v4.1-flash | Core implementation: data model, persistence, request surface, durability, concurrency |
 | Innovator | @innovator | OpenCode | opencode-go/deepseek-v4.1-flash | Second implementer: measurable objectives (benchmark first) and the user interface |
-| Challenger | @challenger | Claude Code | claude-opus-5-5 | Independent requirement list, independent tests, official checks, accept/reject with evidence |
+| Challenger | @challenger | OpenCode | opencode-go/deepseek-v4.1-flash | Independent requirement list, independent tests, official checks, accept/reject with evidence |
 
 The full mandates are in `mandates/`. Each names its harness and model, and each is
 generic: another team could point them at a different problem unchanged.
@@ -20,9 +20,11 @@ generic: another team could point them at a different problem unchanged.
 
 - **Four seats, two implementers:** two implementers keep the build moving in
   parallel while the lead owns integration and the verifier stays independent.
-- **Open-weights seated on OpenCode for the build; frontier Claude Code for
-  verification:** most work runs at lower cost, while independent review gets the
-  stronger model. Models are a hypothesis to re-test in practice runs.
+- **All four seats share one open-weights model for budget reasons:** every seat
+  runs `opencode-go/deepseek-v4.1-flash` on OpenCode Go. Independence comes from the
+  protocol (requirement list before code, the challenger's own tests, only the
+  challenger runs official checks), not from model diversity. Models are a hypothesis
+  to re-test in practice runs.
 - **Generic mandates, track detail only in the room:** the factory is reusable, and
   the audit for track-specific wording stays clean.
 - **Durable state before responding, one lock, versioned persisted formats:** simple
@@ -44,11 +46,10 @@ generic: another team could point them at a different problem unchanged.
    `mandates/architect.md`. If these handles are already taken on the Band account,
    remove the old seats rather than adding a prefix, or rename both the mandate files
    and every `@handle` in the mandates to match.
-3. Configure each seat's harness and model to match the table above. The three
-   OpenCode seats run `opencode-go/deepseek-v4.1-flash` through the hosted OpenCode Go
-   provider; configure that provider and any key outside the repository, never in the
-   repo or its history. The challenger runs Claude Code with `claude-opus-5-5` at high
-   effort.
+3. Configure each seat's harness and model to match the table above. All four seats
+   run `opencode-go/deepseek-v4.1-flash` at high effort through the hosted OpenCode
+   Go provider; configure that provider and any key outside the repository, never in
+   the repo or its history.
 4. Give every seat unattended permissions scoped to the result repository and the
    kickoff folder: auto-approve / bypass-approval mode so no seat ever blocks on an
    approval prompt during a stage. Grant read/write to the result repo, read access to
@@ -147,15 +148,15 @@ writes the final report.
 
 ## Cost and time
 
-Reported per seat. The OpenCode seats do not appear in `usage.json`, so their model,
-provider, tokens, time and spend are recorded here by hand.
+No seat runs Claude Code or Codex, so `usage.json` will hold no seat sessions. Every
+seat's model, provider, tokens, time and spend are recorded here by hand.
 
 | Seat | Harness | Model | Provider | Tokens in | Tokens out | Wall time | Spend (USD) |
 |---|---|---|---|---|---|---|---|
 | architect | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
 | builder | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
 | innovator | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
-| challenger | Claude Code | claude-opus-5-5 | TODO | TODO | TODO | TODO | TODO |
+| challenger | OpenCode | opencode-go/deepseek-v4.1-flash | OpenCode Go (hosted) | TODO | TODO | TODO | TODO |
 
 ## Practice-run observations
 
@@ -228,7 +229,9 @@ stage's spec gives a reason, and writes the reason down):
    committing; rotate any real credential and replace the value with `[REDACTED]`.
 4. Generate usage: `python -m harness usage <WORKSPACE> --out
    <WORKSPACE>/band-work/result/usage.json`, then commit `usage.json`. It reports only
-   Claude Code and Codex seats; OpenCode seat cost stays in the table above.
+   Claude Code and Codex seats, and no seat runs either, so `usage.json` holds no
+   seat sessions; every OpenCode seat's model, provider, tokens, time and spend stay
+   in the table above, reported by hand.
 5. Clone the pushed repository somewhere new and run `harness check` there:
    `cd <KICKOFF> && .venv/bin/python -m harness check <CLONE> --track <TRACK>`.
    Also run `cd <KICKOFF> && .venv/bin/python -m harness run --track <TRACK> --repo
