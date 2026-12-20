@@ -191,13 +191,18 @@ send the results or any follow-up instructions into the submitted room.
 - [ ] Each mandate header matches the actual harness, model, provider and effort.
   Current decision in `#34` (2026-12-20): all four seats run
   `opencode-go/deepseek-v4.1-flash` on OpenCode Go (hosted) at high effort.
-- [ ] OpenCode Go quota headroom and account exclusivity: the `#33` dress rehearsal
-  measured about 179M tokens/h, weekly quota +5.1 pts/h and rolling +12.7 pts/h
-  (upper bounds; the interval also included other agents on the same account). One Go
-  quota carries a ~13 h run with ~1.5x headroom only if dispatch is after the 01:00
-  CET weekly reset and no other agents or Paseo workers use the same OpenCode Go
-  account during the run. Check rolling usage at the stage-2 point because later
-  stages burn more. A fallback provider is optional, not required (`#34`).
+- [ ] OpenCode Go quota headroom and account exclusivity: the `#33` dress rehearsal's
+  final token DB snapshot measured 451,445,698 tokens over 1.767 h (255.5 Mtok/h
+  whole run, ~351 Mtok/h peak interval). The only dashboard readings were 11.9 min
+  apart early on (20:05:56Z → 20:17:48Z, when the rate was ~179M tokens/h): weekly
+  +5.1 pts/h, rolling +12.7 pts/h, monthly +2.5 pts/h; these are upper bounds
+  because the interval also included other agents on the same account, and no later
+  dashboard reading was captured. Linear scaling of the first reading to the observed
+  255–351 Mtok/h would consume roughly 95–130% of the weekly window over 13 h.
+  Capacity is therefore unverified: start after the 01:00 CET weekly reset, keep
+  other agents and Paseo workers off the same OpenCode Go account during the run,
+  and check rolling/weekly usage at the stage-2 point because later stages burn more.
+  A fallback provider is optional, not required (`#34`).
 - [ ] Docker daemon is running; build the box, prebuild the harness runner image in
   the box's Docker (an isolated check/probe does this), and confirm Chromium works for
   a browser check in isolated mode.
@@ -231,8 +236,13 @@ account first, not only colliding handles; if creation hits the Band account's
 remote-agent limit (as happened in the `#33` rehearsal, where old `arch-*` seats had
 to be removed), remove old seats and retry. Verified in `#3` (closed): `box/box.sh`
 build/up/setup/seats and the harness probe `claimed stage: 4` in host and isolated
-mode (`box/README.md`); `#9`'s 2026-12-20 preparation created the four submitted
-seats with `box/box.sh factory-seats`. (Guide: The repository you submit;
+mode (`box/README.md`). `#9`'s 2026-12-20 preparation on the operator's laptop box
+exercised `box/box.sh factory-seats` with the unprefixed names/handles on OpenCode Go;
+that was preparation, not the submitted run. On the run machine, follow this section
+from the start: remove ALL stale remote seats (including any leftover practice or
+preparation seats), create the four seats for this run, and verify mandate loading and
+reciprocal mentions. Do not assume seats from an earlier preparation match the frozen
+mandates or belong to the submitted run. (Guide: The repository you submit;
 `factory/README.md` Step 2.)
 
 Band CLI note: in the `#33` rehearsal, `band ...` inside a non-interactive
