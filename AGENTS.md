@@ -93,12 +93,14 @@ down what you tried, what it cost and what happened. That record becomes `FACTOR
 Two people, each with their own agents, share this repository. Work is tracked in GitHub
 issues on `dimitrije647/Starfield`.
 
-1. **Take only `agent-ready` issues that have no assignee.** Claim one by assigning your
-   human (`gh issue edit N --add-assignee @me`) and commenting which agent took it.
-   `human-only` issues are never yours. Those cover Band, sign-ins, harness runs and decisions.
-2. **Use one branch and one worktree per issue.** Name the branch `<person>/<issue>-<slug>`
-   and create it with `git worktree add ../starfield-<issue> -b <branch> origin/main`.
-   Touch only the files in the issue's scope.
+1. **Take only `agent-ready` issues that have no assignee.** Pick from the pinned plan issue,
+   earliest milestone first. Claim with `.github/take-issue.sh <issue> <slug> <agent-name>`.
+   It refuses issues that are taken or not `agent-ready`, settles races between agents on
+   the same GitHub account, and creates the branch `<person>/<issue>-<slug>` in the
+   worktree `../starfield-<issue>`. If it fails, pick another issue. `human-only` issues are
+   never yours. Those cover Band, sign-ins, harness runs and decisions.
+2. **Work only in that worktree and touch only the files in the issue's scope.** Scopes are
+   chosen so that open agent-ready issues never share a file.
 3. **Open a PR that says `Closes #N` and includes the evidence.** Never push to `main`, never
    force-push, and never rewrite `practice-result`. CI checks the mandates, shell scripts
    and secrets. Changes to mandates, `FACTORY.md`, this file or `.github/` need the other
