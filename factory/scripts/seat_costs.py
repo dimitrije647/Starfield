@@ -364,7 +364,8 @@ def claude_row(seat_name: str, provider: str, usage_path: Path, prices: dict) ->
     starts, ends = [], []
     for model_name, entry in models_doc.items():
         if not isinstance(entry, dict):
-            continue
+            raise ValueError(
+                f"{usage_path}: model entry {model_name!r} must be an object")
         models.append(str(model_name))
         counts = {
             "input": int(entry.get("input") or 0),
@@ -440,9 +441,14 @@ def tokens_out_cell(tokens: dict) -> str:
 
 
 def render_row(row: dict) -> str:
+    if row.get("has_activity") is False:
+        tokens_in = tokens_out = wall_time = "not recorded"
+    else:
+        tokens_in = tokens_in_cell(row["tokens"])
+        tokens_out = tokens_out_cell(row["tokens"])
+        wall_time = fmt_ms(row["wall_ms"])
     return (f"| {row['seat']} | {row['harness']} | {row['model']} | {row['provider']} "
-            f"| {tokens_in_cell(row['tokens'])} | {tokens_out_cell(row['tokens'])} "
-            f"| {fmt_ms(row['wall_ms'])} | {fmt_money(row)} |")
+            f"| {tokens_in} | {tokens_out} | {wall_time} | {fmt_money(row)} |")
 
 
 def render_table(rows: list[dict]) -> str:
@@ -553,7 +559,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
     prices = load_prices(args.prices)
     dirs = {norm_dir(d) for d in (args.dirs or [])}
-    base_home = resolve_db(args.home) if args.home else default_home()
+    try:
+        base_home = resolve_db(args.home) if args.home else default_home()
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if not base_home.is_file():
         print(f"error: OpenCode database not found: {base_home}", file=sys.stderr)
         return 2

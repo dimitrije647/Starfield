@@ -80,7 +80,10 @@ fi
 if [ ! -f "$REPO/usage.json" ]; then
   problem "usage.json is missing (generate it with: python -m harness usage <WORKSPACE> --out <result-repo>/usage.json)"
 else
-  USAGE_OUT="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8"));
+  USAGE_OUT="$(python3 -I -c 'import json,sys;
+try:
+ with open(sys.argv[1],encoding="utf-8") as f: d=json.load(f)
+except (OSError,json.JSONDecodeError) as e: raise SystemExit(f"usage.json is unreadable or invalid: {e}")
 if not isinstance(d,dict) or not isinstance(d.get("models"),dict): raise SystemExit("usage.json must be an object with a models object")
 print("empty" if not d["models"] else "models")' "$REPO/usage.json" 2>&1)"
   USAGE_RC=$?
