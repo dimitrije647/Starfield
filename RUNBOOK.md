@@ -231,8 +231,13 @@ account first, not only colliding handles; if creation hits the Band account's
 remote-agent limit (as happened in the `#33` rehearsal, where old `arch-*` seats had
 to be removed), remove old seats and retry. Verified in `#3` (closed): `box/box.sh`
 build/up/setup/seats and the harness probe `claimed stage: 4` in host and isolated
-mode (`box/README.md`); `#9`'s 2026-12-20 preparation created the four submitted
-seats with `box/box.sh factory-seats`. (Guide: The repository you submit;
+mode (`box/README.md`). `#9`'s 2026-12-20 preparation on the operator's laptop box
+exercised `box/box.sh factory-seats` with the unprefixed names/handles on OpenCode Go;
+that was preparation, not the submitted run. On the run machine, follow this section
+from the start: remove ALL stale remote seats (including any leftover practice or
+preparation seats), create the four seats for this run, and verify mandate loading and
+reciprocal mentions. Do not assume seats from an earlier preparation match the frozen
+mandates or belong to the submitted run. (Guide: The repository you submit;
 `factory/README.md` Step 2.)
 
 Band CLI note: in the `#33` rehearsal, `band ...` inside a non-interactive

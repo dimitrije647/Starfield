@@ -26,12 +26,13 @@ Starfield × BAND · track: exposure
 
 | Seat | Harness · model | Owns |
 |---|---|---|
-| **Architect** | OpenCode · deepseek-v4.1-flash | Plan, split, integrate, freeze, report |
-| **Builder** | OpenCode · deepseek-v4.1-flash | Data, storage, API, durability, concurrency |
-| **Innovator** | OpenCode · deepseek-v4.1-flash | Measurable goals and the UI |
-| **Challenger** | OpenCode · deepseek-v4.1-flash | Requirement list, tests, official checks, verdict |
+| **Architect** | OpenCode · opencode-go/deepseek-v4.1-flash | Plan, split, integrate, freeze, report |
+| **Builder** | OpenCode · opencode-go/deepseek-v4.1-flash | Data, storage, API, durability, concurrency |
+| **Innovator** | OpenCode · opencode-go/deepseek-v4.1-flash | Measurable goals and the UI |
+| **Challenger** | OpenCode · opencode-go/deepseek-v4.1-flash | Requirement list, tests, official checks, verdict |
 
 All four seats share one open-weights model for budget reasons; independence comes from the protocol, not model diversity.
+Provider: OpenCode Go (hosted); effort: high.
 Mandates are generic — no track vocabulary.
 
 ---

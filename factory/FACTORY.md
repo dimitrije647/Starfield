@@ -259,6 +259,7 @@ practice repo (not a submission), and its planner was still the starting policy 
   stage's export, so persisted formats must be versioned and readable forward. Docker
   bridge networking needs the running kernel's modules, or `harness run` fails before
   any test.
+
 ### 2026-12-20 Toy practice in Band (#4)
 
 Practice only, not the submitted run; all four seats ran
@@ -276,28 +277,52 @@ one dispatch (#4):
 ### 2026-12-20 Exposure dress rehearsal in Band (#33)
 
 Practice only, not the submitted run. Source:
-`factory/practice-log/2026-12-20-exposure-dress.md` and issue #33. Four seats on
-`opencode-go/deepseek-v4.1-flash` (high) used mandates from `main` at `3aec209`
-(pre-#43/#44) with the all-stages-at-once dispatch and no human message after dispatch:
+`factory/practice-log/2026-12-20-exposure-dress.md` and issue #33. Four seats
+(`dress-architect`, `dress-builder`, `dress-innovator`, `dress-challenger`) on
+`opencode-go/deepseek-v4.1-flash` through OpenCode Go (hosted), effort high, used
+mandates from `main` at `3aec209` (pre-#43/#44) with the all-stages-at-once dispatch
+sent 2026-12-20 20:36 CET and no human message after dispatch. Workspace
+`/home/factory/dress`; result repository `/home/factory/dress/band-work/result`; harness
+check outputs under `band-work/checks/*/report.json`. The practice room ID is kept in
+the dev-only practice log.
 
-- Stage 1 was claimed 20 minutes after dispatch, stage 2 at 62 minutes, stage 3 at
-  106 minutes (1h46m). The rehearsal stopped after stage 3 with no `stage-*-frozen` tags
-  and no stage 4; stage 4 remains unproven in Band (#33).
-- 34 commits (Architect 16, Innovator 12, Builder 6, Challenger 0); 10 official check
-  runs (Innovator 3, Challenger 7, all passing) plus one reported Architect invocation
-  without an artifact (#33).
-- Liveness stall: after last seat activity at 22:23:29 CET, no seat held the
-  freeze/tag/copy action and Band reaped the dormant runtimes 9–10 minutes later; no
-  seat messages another unless awakened (#33).
-- Protocol breaks: the architect wrote and committed implementation and tests outside
-  Recovery; non-challenger seats ran official checks; checks ran on dirty worktrees;
-  the challenger committed no tests under `checks/`; concurrent edits and ownership
-  churn occurred; one status message was addressed to the human; Band rehydrated fresh
-  provider sessions for three seats at 22:02 CET (#33).
-- Measured 451,445,698 tokens over 1.767 h (255.5 Mtok/h overall, ~351 Mtok/h peak
-  interval) (#33, #34).
-- These findings drove the mandate changes in #43 (via #35) and the runbook changes in
-  #44 (via #36) (#33).
+- **Stage reached:** `claimed stage: 3` on the shipped checks (`s3-final` isolated on
+  clean revision `acb6adc`, 22:21:58 CET; stage suites 8/8, 12/12, 6/6). Stage 1 was
+  claimed 20 minutes after dispatch, stage 2 at 62 minutes, stage 3 at 106 minutes
+  (1h46m). The rehearsal stalled after stage 3 at 22:23:29 CET and was stopped at 22:44
+  CET; there are no `stage-*-frozen` tags and no stage 4. Stage 4 remains unproven in
+  Band (#33).
+- **Work split:** 34 commits (Architect 16, Innovator 12, Builder 6, Challenger 0
+  commits and 0 test files under `checks/`); 10 official check runs (Innovator 3,
+  Challenger 7, all passing) plus one reported Architect invocation without an artifact
+  (#33).
+- **What worked:** spec-first handoff with 65 numbered stage-1 requirements; the
+  challenger caught a missing fsync before the first check; all four seats contributed;
+  the independent stage-1 audit passed 94/94 spec tests, kill -9 restart, and two
+  `world_1` quarters scored 48.1/39.1 against the starting policy (mean 43.6); the
+  builder's net-risk planner and stage-3 planner optimization beat the starting policy
+  and fixed a max-volume timeout; the challenger voided a dirty `s3-final` directory and
+  reran cleanly on the committed revision; no provider 429/error or explicit compaction
+  event appeared (#33).
+- **What broke:** a liveness stall after last seat activity at 22:23:29 CET — no seat
+  held the freeze/tag/copy action and Band reaped the dormant runtimes 9–10 minutes
+  later; the architect wrote and committed implementation and tests outside Recovery;
+  non-challenger seats ran official checks; checks ran on dirty worktrees; concurrent
+  edits and ownership churn occurred; the challenger committed no tests under `checks/`;
+  one status message was addressed to the human; Band rehydrated fresh provider
+  sessions for three seats at 22:02 CET after `role_fallback`/unreadable-instruction
+  warnings of unknown cause (#33).
+- **Measured cost:** 451,445,698 tokens over 1.767 h (255.5 Mtok/h overall, ~351 Mtok/h
+  peak interval), from 8 sessions with cwd `/home/factory/dress/band-work/result`.
+  Per seat: Architect 163.3M tokens / 1.77 h (92.4 Mtok/h), Builder 145.6M / 1.62 h
+  (89.6 Mtok/h), Innovator 98.4M / 1.62 h (60.6 Mtok/h), Challenger 44.1M / 1.68 h
+  (26.2 Mtok/h). No USD spend was measured for this practice run (#33, #34).
+- **What changed and what remains unverified:** these findings drove the mandate
+  changes in #43 (via #35) and the runbook changes in #44 (via #36). The new mandates
+  have not yet run in Band; stage 4 is unproven; stages 2–3 have no independent quality
+  audit beyond the shipped-check claims (hidden quarters and dashboard/browser checks
+  are unverified); and no later dashboard quota reading was captured, so full-run quota
+  capacity remains unverified (#33, #34).
 
 ### Measured results and open gaps
 
@@ -310,6 +335,10 @@ Practice only, not the submitted run. Source:
   against another. The dress rehearsal exposed concurrent edits and ownership churn
   (#33), which the file-ownership rule from #35/#43 addresses, but the change is
   unmeasured. Open gap.
+- Stages 2–3 hidden quality and stage 4 remain unverified in Band: the dress rehearsal's
+  stage-2/3 evidence is shipped-check reports only (no independent quality audit, and
+  stage-2 reports cover only 12 shipped sample tests, not the dashboard/browser UI);
+  stage 4 was never started (#33).
 - Submitted Band Desktop run: not yet run. Both in-Band practice runs above are practice
   only and used older configurations: the toy on the free model with older mandates
   (#4), and the Exposure dress rehearsal with pre-#43/#44 mandates (#33). The first Band

@@ -37,7 +37,8 @@ box/box.sh urls               # sign-in links the box wanted to open; open them 
 box/box.sh shell              # shell as factory
 #   claude, then /login       # Claude subscription
 #   opencode auth login       # only for OpenCode Go
-box/box.sh seats --dry-run && box/box.sh seats
+box/box.sh seats --dry-run && box/box.sh seats          # toy/practice seats
+box/box.sh factory-seats --dry-run <result-repo> && box/box.sh factory-seats <result-repo>
 box/box.sh down               # stop; home and Docker data are kept
 ```
 
@@ -52,7 +53,7 @@ cd ~/dark-factory/starfield-buildathon-2026
 The room is downloaded from the Band console in the host browser, as the participant guide
 describes; nothing in the box is needed for that.
 
-## Tested on 2026-12-20 (Arch, Hyprland, Docker 29.10)
+## Verified on 2026-12-20 (Arch, Hyprland, Docker 29.10; `#3`, `#9`, `#33`)
 
 - Image builds; Band 0.6.3, OpenCode 2.6.5, Claude Code 2.1.353, Go 1.27.5, Python 3.12.
 - The seats' user sees an empty home, not the host's; its Docker lists no host containers.
@@ -60,5 +61,17 @@ describes; nothing in the box is needed for that.
 - Harness probe (solved toy service, `--stage 4`): `claimed stage: 4` in host and isolated
   mode inside the box.
 - Band Desktop opens on the host display and starts `jamd`.
+- `#3`: Band sign-in through the box worked with a host-side callback relay and a
+  `/usr/bin/xdg-open` workaround (the Dockerfile follow-up is still open);
+  `box/box.sh seats` created the four `arch-*` seats, and all four exchanged real
+  `@[[id]]` mentions with the Architect in a test room.
+- `#9`: `box/box.sh factory-seats` created the four unprefixed preparation seats
+  (`Architect`, `Builder`, `Innovator`, `Challenger`) on
+  `opencode-go/deepseek-v4.1-flash`, effort high.
+- `#33`: the four OpenCode Go dress-rehearsal seats ran in the box through the
+  all-stages dispatch, commits, official checks and the post-stage-3 stall.
 
-Not tested yet: Band and Claude sign-in through the box, creating seats, messages in a room.
+Not tested/not used in the box: Claude sign-in (no seat runs Claude Code; Claude Code
+remains installed for the native setup) and the exact interactive OpenCode Go sign-in
+flow through the box's URL relay. The practice harness probe still has to be copied in
+and deleted before any seat starts.
