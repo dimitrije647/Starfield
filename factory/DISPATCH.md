@@ -45,15 +45,22 @@ Done means the harness verdict line reads `claimed stage: <N>`; the next stage's
 when there is one, is expected to fail and is not a failure.
 
 Stage 1 starts from an empty `stage-1/`. Every later stage copies the frozen previous
-folder to its new `stage-<N>/` and strips any nested `.git` from the copy. Each stage
-folder is a complete, buildable service with its own Dockerfile, RUN.md, and source;
-commit to the result repository only.
+folder to its new `stage-<N>/` and strips any nested `.git` from the copy. Keep the
+repository self-contained: no symlinks or submodules, and a build never fetches the
+band's own code from elsewhere. Each stage folder is a complete, buildable service with
+its own Dockerfile, RUN.md, and source; commit to the result repository only.
 
 Open this stage's spec and other stage material — the checks under
 `challenges/<TRACK>/test/stage_<N>/` and the simulator
 `challenges/<TRACK>/test/world_<N>.py` — only when this stage starts, never before. Do
 not open a later stage's spec or material until the current stage folder is frozen,
 and never change a frozen or earlier stage folder.
+
+Add every configured seat to the room before the first handoff; if the room reports a
+named seat as absent, retry the handoff. Keep every seat busy within the current stage
+and spread the work so no single seat does nearly all of it. Each seat commits small
+changes under its own Git author (its seat name) and posts each commit's full hash in
+the room.
 
 Send your first handoff of the stage to the verifier with the complete task and full
 requirements. The verifier replies with a numbered requirement list; split the work and
@@ -64,8 +71,8 @@ into numbered messages if long.
 
 Work in parallel where independent, but run one official check at a time. From this
 dispatch until your final report, ask no one for clarification, approval,
-confirmation, or a decision. If the band cannot proceed, record the blocker and
-evidence as the stage outcome.
+confirmation, or a decision, and never wait for a reply. If the band cannot proceed,
+record the blocker and evidence as the stage outcome.
 --- END ---
 
 ## All-stages-at-once dispatch
@@ -87,10 +94,12 @@ Specs: <SPECS>/stage-1.md through <SPECS>/stage-4.md
 Stage folders: stage-1/, stage-2/, stage-3/, stage-4/
 
 Stage 1 starts from an empty `stage-1/`. At the start of each later stage, copy the
-frozen previous folder to `stage-<N>/` and strip any nested `.git` from the copy. Each
-stage folder is a complete, buildable service with its own Dockerfile, RUN.md, and
-source; commit to the result repository only. Open each stage's spec and other stage
-material — the checks under `challenges/<TRACK>/test/stage_<N>/` and the simulator
+frozen previous folder to `stage-<N>/` and strip any nested `.git` from the copy. Keep
+the repository self-contained: no symlinks or submodules, and a build never fetches the
+band's own code from elsewhere. Each stage folder is a complete, buildable service with
+its own Dockerfile, RUN.md, and source; commit to the result repository only. Open each
+stage's spec and other stage material — the checks under
+`challenges/<TRACK>/test/stage_<N>/` and the simulator
 `challenges/<TRACK>/test/world_<N>.py` — only when that stage starts, never before.
 Never change a frozen or earlier stage folder.
 
@@ -111,6 +120,12 @@ folder:
 Done means the harness verdict line reads `claimed stage: <N>`; the next stage's line,
 when there is one, is expected to fail and is not a failure.
 
+Add every configured seat to the room before the first handoff; if the room reports a
+named seat as absent, retry the handoff. Keep every seat busy within the current stage
+and spread the work so no single seat does nearly all of it. Each seat commits small
+changes under its own Git author (its seat name) and posts each commit's full hash in
+the room.
+
 Send your first handoff of each stage to the verifier with the complete task and full
 requirements. The verifier replies with a numbered requirement list; split the work and
 hand it to the implementers with that list. The verifier alone runs the official checks,
@@ -120,6 +135,6 @@ into numbered messages if long.
 
 Work in parallel where independent, but run one official check at a time. From this
 dispatch until your final report, ask no one for clarification, approval,
-confirmation, or a decision. If the band cannot proceed, record the blocker and
-evidence as the stage outcome.
+confirmation, or a decision, and never wait for a reply. If the band cannot proceed,
+record the blocker and evidence as the stage outcome.
 --- END ---
